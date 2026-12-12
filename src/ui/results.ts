@@ -1,0 +1,233 @@
+import {
+  INTENSITY_VERDICT_LABEL,
+  MAX_VELOCITY,
+  VERDICT_LABEL,
+  analyzeDrift,
+  analyzeIntensity,
+  splitAtDrop,
+  traceFromSummary,
+  type DriftAnalysis,
+  type Dropout,
+  type IntensityAnalysis,
+  type PartStats,
+  type SessionTrace,
+} from '../analysis';
+import type { AppliedOffset } from '../calibration';
+import type { SessionConfig, Summary } from '../engine';
+import { entryOffset, entryTrace, type HistoryEntry } from '../history';
+import { formatAppliedOffset, formatPercent, formatSignedMs } from '../format';
+import { chartLegend, deviationChart, intensityChart, measureStrip } from './chart';
+import { el } from './dom';
+
+/** Counts shared by a live Summary and a stored HistoryEntry. */
+type ResultCounts = Pick<
+  Summary,
+  'totalExpected' | 'perfect' | 'early' | 'late' | 'missed' | 'extra' | 'percent' | 'measuresPlayed' | 'meanAbsDeviationMs'
+>;
+
+const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/** Final summary card for a session that just ended; `dropout`: where the metronome dropped out and returned, if it did. */
+export function renderResults(
+  summary: Summary,
+  endedEarly: boolean,
+  config: SessionConfig,
+  applied: AppliedOffset,
+  dropout: Dropout | null,
+): HTMLElement {
+  return resultsCard(
+    endedEarly ? 'Session stopped — results so far' : 'Session complete',
+    formatAppliedOffset(applied),
+    summary,
+    traceFromSummary(summary, config),
+    dropout,
+  );
+}
+
+/** Results card for a saved session; the timing chart appears only if per-hit data was kept. */
+export function renderHistoryResults(entry: HistoryEntry): HTMLElement {
+  const date = historyDate.format(new Date(entry.date));
+  const applied = entryOffset(entry);
+  return resultsCard(
+    `Session from ${date} — ${entry.bpm} BPM, ${entry.pattern}` +
+      `${entry.lengthLabel ? `, ${entry.lengthLabel}` : ''}${entry.endedEarly ? ' (stopped)' : ''}`,
+    applied ? formatAppliedOffset(applied) : 'not recorded',
+    entry,
+    entryTrace(entry),
+    entry.dropMeasure === undefined ? null : { dropMeasure: entry.dropMeasure, returnMeasure: entry.returnMeasure ?? null },
+  );
+}
+
+/** `offset`: the applied input offset as text, shown under the heading. */
+function resultsCard(
+  heading: string,
+  offset: string,
+  counts: ResultCounts,
+  trace: SessionTrace | null,
+  dropout: Dropout | null,
+): HTMLElement {
+  const rows: Array<[string, string, number, number]> = [
+    ['perfect', 'Perfect', counts.perfect, counts.percent.perfect],
+    ['early', 'Too fast', counts.early, counts.percent.early],
+    ['late', 'Too slow', counts.late, counts.percent.late],
+    ['missed', 'Missed', counts.missed, counts.percent.missed],
+  ];
+  const bars = el('div', { class: 'result-rows' });
+  for (const [cls, label, count, pct] of rows) {
+    const fill = el('div', { class: `bar-fill ${cls}` });
+    fill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    bars.append(
+      el(
+        'div',
+        { class: `result-row ${cls}` },
+        el('span', { class: 'label' }, label),
+        el('div', { class: 'bar' }, fill),
+        el('span', { class: 'pct' }, formatPercent(pct)),
+        el('span', { class: 'count' }, `${count} / ${counts.totalExpected}`),
+      ),
+    );
+  }
+  const stats = el(
+    'dl',
+    { class: 'stats' },
+    el('dt', {}, 'Extra hits'),
+    el('dd', {}, String(counts.extra)),
+    el('dt', {}, 'Measures played'),
+    el('dd', {}, String(counts.measuresPlayed)),
+    el('dt', {}, 'Mean |deviation|'),
+    el('dd', {}, `${counts.meanAbsDeviationMs.toFixed(1)} ms`),
+  );
+  return el(
+    'div',
+    { class: 'results' },
+    el('h3', {}, heading),
+    el('p', { class: 'results-offset' }, `Offset: ${offset}`),
+    bars,
+    stats,
+    trace
+      ? timingAnalysis(trace, dropout)
+      : el('p', { class: 'hint' }, 'No per-hit timing data was saved for this session.'),
+  );
+}
+
+function driftDetails(drift: DriftAnalysis): string {
+  const details: string[] = [];
+  if (drift.firstThirdMeanMs !== null && drift.lastThirdMeanMs !== null && drift.differenceMs !== null) {
+    details.push(
+      `First third avg ${formatSignedMs(drift.firstThirdMeanMs)} → last third avg ${formatSignedMs(drift.lastThirdMeanMs)} ` +
+        `(change ${formatSignedMs(drift.differenceMs)}; steady within ±${Math.round(drift.thresholdMs)} ms)`,
+    );
+  }
+  if (drift.slopeMsPerMeasure !== null) {
+    const slope = drift.slopeMsPerMeasure;
+    details.push(`Trend ${slope >= 0 ? '+' : '−'}${Math.abs(slope).toFixed(1)} ms per measure`);
+  }
+  details.push(`${drift.scoredHits} scored hit${drift.scoredHits === 1 ? '' : 's'}`);
+  return details.join(' · ');
+}
+
+/** With- vs without-metronome (and click-back) results of a drop-out session, plus drift once the clicks stopped. */
+function dropoutSplit(trace: SessionTrace, dropout: Dropout): HTMLElement {
+  const split = splitAtDrop(trace, dropout);
+  const { dropMeasure, returnMeasure } = dropout;
+  const parts = [split.withMetronome, split.withoutMetronome, ...(split.clickBack ? [split.clickBack] : [])];
+  const headers = [
+    `With metronome (measures 1–${dropMeasure})`,
+    returnMeasure === null
+      ? `Without (from measure ${dropMeasure + 1})`
+      : `Without (measures ${dropMeasure + 1}–${returnMeasure})`,
+    ...(returnMeasure === null ? [] : [`Click back (from measure ${returnMeasure + 1})`]),
+  ];
+  const count = (pct: number, n: number, p: PartStats): string => `${formatPercent(pct)} (${n} / ${p.totalExpected})`;
+  const rows: Array<[string, string, (p: PartStats) => string]> = [
+    ['perfect', 'Perfect', (p) => count(p.percent.perfect, p.perfect, p)],
+    ['early', 'Too fast', (p) => count(p.percent.early, p.early, p)],
+    ['late', 'Too slow', (p) => count(p.percent.late, p.late, p)],
+    ['missed', 'Missed', (p) => count(p.percent.missed, p.missed, p)],
+    ['', 'Mean |deviation|', (p) => `${p.meanAbsDeviationMs.toFixed(1)} ms`],
+  ];
+  const drift = split.withoutDrift;
+  return el(
+    'div',
+    { class: 'dropout-split' },
+    el('h4', {}, 'With vs without the metronome'),
+    el(
+      'table',
+      {},
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', {}, ''),
+          ...headers.map((h) => el('th', {}, h)),
+        ),
+      ),
+      el(
+        'tbody',
+        {},
+        ...rows.map(([cls, label, cell]) =>
+          el('tr', {}, el('th', {}, label), ...parts.map((p) => el('td', { class: `num ${cls}` }, cell(p)))),
+        ),
+      ),
+    ),
+    el(
+      'p',
+      { class: `drift-verdict ${drift.verdict}` },
+      'Without the metronome: ',
+      el('strong', {}, VERDICT_LABEL[drift.verdict]),
+    ),
+    el('p', { class: 'drift-details' }, driftDetails(drift)),
+  );
+}
+
+function intensityDetails(a: IntensityAnalysis): string {
+  const signed = (v: number): string => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v))}`;
+  const details = [`Average ${Math.round(a.meanVelocity)} ± ${Math.round(a.spread)} (of ${MAX_VELOCITY})`];
+  if (a.firstThirdMean !== null && a.lastThirdMean !== null && a.change !== null) {
+    details.push(
+      `First third avg ${Math.round(a.firstThirdMean)} → last third avg ${Math.round(a.lastThirdMean)} ` +
+        `(change ${signed(a.change)}; steady within ±${Math.round(a.threshold)})`,
+    );
+  }
+  details.push(`${a.hits} hit${a.hits === 1 ? '' : 's'}`);
+  return details.join(' · ');
+}
+
+/** Evenness and trend of MIDI hit intensity, with a per-hit chart aligned under the timing chart. */
+function intensitySection(trace: SessionTrace, a: IntensityAnalysis, dropout: Dropout | null): HTMLElement[] {
+  const headline = a.evennessPct === null ? 'Intensity' : `Evenness ${formatPercent(a.evennessPct)}`;
+  return [
+    el('h4', { class: 'intensity-heading' }, 'Hit intensity'),
+    el(
+      'p',
+      { class: `intensity-verdict ${a.verdict}` },
+      el('strong', {}, headline),
+      ` — ${INTENSITY_VERDICT_LABEL[a.verdict]}`,
+    ),
+    el('p', { class: 'drift-details' }, intensityDetails(a)),
+    intensityChart(trace, a.meanVelocity, dropout),
+  ];
+}
+
+function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLElement {
+  const drift = analyzeDrift(trace);
+  const intensity = analyzeIntensity(trace);
+  return el(
+    'div',
+    { class: 'timing-analysis' },
+    ...(dropout === null ? [] : [dropoutSplit(trace, dropout)]),
+    el('h4', {}, 'Timing over the session'),
+    el(
+      'p',
+      { class: `drift-verdict ${drift.verdict}` },
+      el('strong', {}, VERDICT_LABEL[drift.verdict]),
+    ),
+    el('p', { class: 'drift-details' }, driftDetails(drift)),
+    deviationChart(trace, dropout),
+    measureStrip(trace, drift.perMeasure),
+    chartLegend(),
+    ...(intensity === null ? [] : intensitySection(trace, intensity, dropout)),
+  );
+}

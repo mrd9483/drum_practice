@@ -1,0 +1,326 @@
+import type { HitResult, SessionConfig, Summary } from './engine';
+
+/** 'anchor' = the unscored first hit that sets the grid (deviation is 0 by definition). */
+export type TraceResult = HitResult | 'anchor';
+
+export interface NotePos {
+  measure: number;
+  step: number;
+}
+
+export interface TraceHit extends NotePos {
+  deviationMs: number;
+  result: TraceResult;
+  /** MIDI velocity 1–127; absent for keyboard/TAP hits. */
+  velocity?: number;
+}
+
+/** Everything needed to chart a session's timing. Measures are 0-based. */
+export interface SessionTrace {
+  stepsPerMeasure: number;
+  toleranceMs: number;
+  hits: TraceHit[];
+  missed: NotePos[];
+}
+
+export type DriftVerdict = 'steady' | 'dragging' | 'rushing' | 'insufficient';
+
+export const VERDICT_LABEL: Record<DriftVerdict, string> = {
+  steady: 'Steady',
+  dragging: 'Drifting later (dragging) toward the end',
+  rushing: 'Drifting earlier (rushing) toward the end',
+  insufficient: 'Not enough hits',
+};
+
+export interface MeasureMean {
+  measure: number;
+  meanMs: number;
+  count: number;
+}
+
+export interface DriftAnalysis {
+  verdict: DriftVerdict;
+  scoredHits: number;
+  /** Least-squares slope of deviation vs position; null when there are too few hits. */
+  slopeMsPerMeasure: number | null;
+  firstThirdMeanMs: number | null;
+  lastThirdMeanMs: number | null;
+  /** lastThirdMeanMs - firstThirdMeanMs. */
+  differenceMs: number | null;
+  thresholdMs: number;
+  perMeasure: MeasureMean[];
+}
+
+export const MIN_HITS_FOR_VERDICT = 6;
+export const ROLLING_WINDOW = 8;
+
+/** Musical position in measures, e.g. measure 2 step 4 of 8 → 2.5. */
+export const position = (p: NotePos, stepsPerMeasure: number): number =>
+  p.measure + p.step / stepsPerMeasure;
+
+export const isScored = (h: TraceHit): boolean =>
+  h.result === 'perfect' || h.result === 'early' || h.result === 'late';
+
+/** Scored hits ordered by musical position. */
+export function scoredHits(trace: SessionTrace): TraceHit[] {
+  const s = trace.stepsPerMeasure;
+  return trace.hits.filter(isScored).sort((a, b) => position(a, s) - position(b, s));
+}
+
+const mean = (values: readonly number[]): number =>
+  values.reduce((sum, v) => sum + v, 0) / values.length;
+
+/** Least-squares slope of ys over xs; 0 when xs have no spread. */
+export function regressionSlope(xs: readonly number[], ys: readonly number[]): number {
+  const mx = mean(xs);
+  const my = mean(ys);
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += (xs[i] - mx) * (ys[i] - my);
+    den += (xs[i] - mx) ** 2;
+  }
+  return den === 0 ? 0 : num / den;
+}
+
+/** Trailing mean over up to `window` values ending at each index. */
+export function rollingAverage(values: readonly number[], window = ROLLING_WINDOW): number[] {
+  const out: number[] = [];
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i];
+    if (i >= window) sum -= values[i - window];
+    out.push(sum / Math.min(i + 1, window));
+  }
+  return out;
+}
+
+/** Mean deviation of scored hits per measure, ascending by measure. */
+export function perMeasureMeans(hits: readonly TraceHit[]): MeasureMean[] {
+  const groups = new Map<number, { sum: number; count: number }>();
+  for (const h of hits) {
+    if (!isScored(h)) continue;
+    const g = groups.get(h.measure) ?? { sum: 0, count: 0 };
+    g.sum += h.deviationMs;
+    g.count++;
+    groups.set(h.measure, g);
+  }
+  return [...groups]
+    .sort(([a], [b]) => a - b)
+    .map(([measure, g]) => ({ measure, meanMs: g.sum / g.count, count: g.count }));
+}
+
+export function analyzeDrift(trace: SessionTrace): DriftAnalysis {
+  const hits = scoredHits(trace);
+  const thresholdMs = Math.max(5, trace.toleranceMs / 3);
+  const perMeasure = perMeasureMeans(hits);
+  if (hits.length < MIN_HITS_FOR_VERDICT) {
+    return {
+      verdict: 'insufficient',
+      scoredHits: hits.length,
+      slopeMsPerMeasure: null,
+      firstThirdMeanMs: null,
+      lastThirdMeanMs: null,
+      differenceMs: null,
+      thresholdMs,
+      perMeasure,
+    };
+  }
+  const devs = hits.map((h) => h.deviationMs);
+  const third = Math.floor(hits.length / 3);
+  const firstThirdMeanMs = mean(devs.slice(0, third));
+  const lastThirdMeanMs = mean(devs.slice(devs.length - third));
+  const differenceMs = lastThirdMeanMs - firstThirdMeanMs;
+  const verdict: DriftVerdict =
+    differenceMs > thresholdMs ? 'dragging' : differenceMs < -thresholdMs ? 'rushing' : 'steady';
+  return {
+    verdict,
+    scoredHits: hits.length,
+    slopeMsPerMeasure: regressionSlope(
+      hits.map((h) => position(h, trace.stepsPerMeasure)),
+      devs,
+    ),
+    firstThirdMeanMs,
+    lastThirdMeanMs,
+    differenceMs,
+    thresholdMs,
+    perMeasure,
+  };
+}
+
+/** Top of the MIDI velocity range. */
+export const MAX_VELOCITY = 127;
+
+export type IntensityVerdict = 'steady' | 'fading' | 'building' | 'insufficient';
+
+export const INTENSITY_VERDICT_LABEL: Record<IntensityVerdict, string> = {
+  steady: 'no fading or building',
+  fading: 'getting softer toward the end',
+  building: 'getting louder toward the end',
+  insufficient: 'not enough hits',
+};
+
+export interface VelocityStats {
+  mean: number;
+  /** Population standard deviation. */
+  spread: number;
+  /**
+   * 100 × (1 − spread / mean), floored at 0: every hit at one velocity scores 100; a spread
+   * of ±10% around the average scores 90.
+   */
+  evennessPct: number;
+}
+
+/** Stats of a non-empty list of velocities (all ≥ 1). */
+export function velocityStats(velocities: readonly number[]): VelocityStats {
+  const m = mean(velocities);
+  const spread = Math.sqrt(mean(velocities.map((v) => (v - m) ** 2)));
+  return { mean: m, spread, evennessPct: Math.max(0, 100 * (1 - spread / m)) };
+}
+
+export interface IntensityAnalysis {
+  verdict: IntensityVerdict;
+  /** Hits with an intensity: scored hits and the anchor; extras (flams, doubles) are left out. */
+  hits: number;
+  meanVelocity: number;
+  spread: number;
+  /** null below MIN_HITS_FOR_VERDICT. */
+  evennessPct: number | null;
+  firstThirdMean: number | null;
+  lastThirdMean: number | null;
+  /** lastThirdMean − firstThirdMean. */
+  change: number | null;
+  /** |change| beyond this counts as fading / building. */
+  threshold: number;
+}
+
+/** Hits carrying an intensity, extras excluded, ordered by musical position. */
+export function intensityHits(trace: SessionTrace): TraceHit[] {
+  const s = trace.stepsPerMeasure;
+  return trace.hits
+    .filter((h) => h.velocity !== undefined && h.result !== 'extra')
+    .sort((a, b) => position(a, s) - position(b, s));
+}
+
+/** Evenness and trend of hit intensity; null when no hit has one (keyboard/TAP sessions). */
+export function analyzeIntensity(trace: SessionTrace): IntensityAnalysis | null {
+  const vs = intensityHits(trace).map((h) => h.velocity as number);
+  if (vs.length === 0) return null;
+  const stats = velocityStats(vs);
+  const threshold = Math.max(5, 0.08 * stats.mean);
+  const base = { hits: vs.length, meanVelocity: stats.mean, spread: stats.spread, threshold };
+  if (vs.length < MIN_HITS_FOR_VERDICT) {
+    return { ...base, verdict: 'insufficient', evennessPct: null, firstThirdMean: null, lastThirdMean: null, change: null };
+  }
+  const third = Math.floor(vs.length / 3);
+  const firstThirdMean = mean(vs.slice(0, third));
+  const lastThirdMean = mean(vs.slice(vs.length - third));
+  const change = lastThirdMean - firstThirdMean;
+  return {
+    ...base,
+    verdict: change < -threshold ? 'fading' : change > threshold ? 'building' : 'steady',
+    evennessPct: stats.evennessPct,
+    firstThirdMean,
+    lastThirdMean,
+    change,
+  };
+}
+
+/** Result counts over one part of a session. */
+export interface PartStats {
+  totalExpected: number;
+  /** Includes the anchor hit, as in the session summary. */
+  perfect: number;
+  early: number;
+  late: number;
+  missed: number;
+  extra: number;
+  percent: { perfect: number; early: number; late: number; missed: number };
+  /** Over perfect/early/late hits, excluding the anchor; 0 without any. */
+  meanAbsDeviationMs: number;
+}
+
+/** Where a session's metronome dropped out and, if it did, where the click came back. */
+export interface Dropout {
+  dropMeasure: number;
+  returnMeasure: number | null;
+}
+
+/** A metronome drop-out session split into with / without / click-back parts. */
+export interface DropoutSplit extends Dropout {
+  /** Measures before dropMeasure (including the fade-out). */
+  withMetronome: PartStats;
+  /** Measures from dropMeasure until returnMeasure (or the end). */
+  withoutMetronome: PartStats;
+  /** Measures from returnMeasure on; null when the click didn't return. */
+  clickBack: PartStats | null;
+  /** Drift over the part played without the metronome only. */
+  withoutDrift: DriftAnalysis;
+}
+
+function partStats(hits: readonly TraceHit[], missed: number): PartStats {
+  let perfect = 0;
+  let early = 0;
+  let late = 0;
+  let extra = 0;
+  let devSum = 0;
+  let scored = 0;
+  for (const h of hits) {
+    if (h.result === 'extra') extra++;
+    else if (h.result === 'early') early++;
+    else if (h.result === 'late') late++;
+    else perfect++;
+    if (isScored(h)) {
+      devSum += Math.abs(h.deviationMs);
+      scored++;
+    }
+  }
+  const totalExpected = perfect + early + late + missed;
+  const pct = (c: number): number => (totalExpected === 0 ? 0 : Math.round((c / totalExpected) * 1000) / 10);
+  return {
+    totalExpected,
+    perfect,
+    early,
+    late,
+    missed,
+    extra,
+    percent: { perfect: pct(perfect), early: pct(early), late: pct(late), missed: pct(missed) },
+    meanAbsDeviationMs: scored === 0 ? 0 : devSum / scored,
+  };
+}
+
+/** Splits a session's results at the measures where the metronome dropped out and came back. */
+export function splitAtDrop(trace: SessionTrace, dropout: Dropout): DropoutSplit {
+  const { dropMeasure, returnMeasure } = dropout;
+  const zone = (p: NotePos): 0 | 1 | 2 =>
+    p.measure < dropMeasure ? 0 : returnMeasure !== null && p.measure >= returnMeasure ? 2 : 1;
+  const part = (z: 0 | 1 | 2) => ({
+    hits: trace.hits.filter((h) => zone(h) === z),
+    missed: trace.missed.filter((m) => zone(m) === z),
+  });
+  const [withPart, withoutPart, backPart] = [part(0), part(1), part(2)];
+  return {
+    dropMeasure,
+    returnMeasure,
+    withMetronome: partStats(withPart.hits, withPart.missed.length),
+    withoutMetronome: partStats(withoutPart.hits, withoutPart.missed.length),
+    clickBack: returnMeasure === null ? null : partStats(backPart.hits, backPart.missed.length),
+    withoutDrift: analyzeDrift({ ...trace, ...withoutPart }),
+  };
+}
+
+/** Builds the chartable trace of a just-finished session. */
+export function traceFromSummary(summary: Summary, config: SessionConfig): SessionTrace {
+  return {
+    stepsPerMeasure: config.steps.length,
+    toleranceMs: config.toleranceMs,
+    hits: summary.hits.map((h) => ({
+      measure: h.measure,
+      step: h.step,
+      deviationMs: h.deviationMs,
+      result: h.anchor ? 'anchor' : h.result,
+      ...(h.velocity === undefined ? {} : { velocity: h.velocity }),
+    })),
+    missed: summary.missedNotes.map(({ measure, step }) => ({ measure, step })),
+  };
+}
