@@ -234,7 +234,8 @@ td.pattern { font-family: ui-monospace, Menlo, monospace; }
 .chart .grid { stroke: var(--border); stroke-width: 1; }
 .chart .grid.measure { stroke-dasharray: 3 3; }
 .chart .drop-line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; }
-.chart .mean-line { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.chart .axis-label.harder { fill: var(--accent); }
+.chart .axis-label.softer { fill: var(--muted); }
 .chart .axis-label.drop { fill: var(--accent); }
 .chart .zero { stroke: var(--muted); stroke-width: 1; }
 .chart .tol-band { fill: var(--perfect); fill-opacity: 0.1; }

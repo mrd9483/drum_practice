@@ -179,18 +179,25 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
   return el('div', { class: 'chart-wrap' }, root);
 }
 
+/** Hits within this % of the session average are shaded as even on the intensity chart. */
+const EVEN_BAND_PCT = 10;
+
 /**
- * Intensity (MIDI velocity) of each hit across the session, with its rolling and overall
- * average; aligned with the deviation chart. Drop-out points are marked like there.
+ * Intensity of each hit as % above/below the session average (the middle line), with a
+ * rolling average and an "even" band; aligned with the deviation chart. Drop-out points are
+ * marked like there.
  */
 export function intensityChart(trace: SessionTrace, meanVelocity: number, dropout: Dropout | null): HTMLElement {
-  const H = 160;
-  const TOP = 12;
+  const H = 200;
+  const TOP = 16;
   const BOTTOM = 26;
   const { x, first, last } = xScale(trace);
   const steps = trace.stepsPerMeasure;
   const hits = intensityHits(trace);
-  const y = (v: number): number => TOP + (1 - v / MAX_VELOCITY) * (H - TOP - BOTTOM);
+  const pct = (v: number): number => ((v - meanVelocity) / meanVelocity) * 100;
+  const maxAbs = Math.max(0, ...hits.map((h) => Math.abs(pct(h.velocity as number))));
+  const range = Math.min(100, Math.max(25, 1.2 * maxAbs));
+  const y = (p: number): number => TOP + ((range - Math.max(-range, Math.min(range, p))) / (2 * range)) * (H - TOP - BOTTOM);
   const plotRight = W - RIGHT;
   const root = svg('svg', {
     viewBox: `0 0 ${W} ${H}`,
@@ -199,12 +206,24 @@ export function intensityChart(trace: SessionTrace, meanVelocity: number, dropou
     'aria-label': 'Hit intensity per hit across the session',
   });
 
-  for (const v of [0, 64, MAX_VELOCITY]) {
+  const band = Math.min(EVEN_BAND_PCT, range);
+  root.append(
+    svg('rect', { class: 'tol-band', x: LEFT, y: y(band), width: plotRight - LEFT, height: y(-band) - y(band) },
+      title(`Even zone: within ±${EVEN_BAND_PCT}% of your average`)),
+  );
+  const step = tickStep(range, 2);
+  for (let p = -Math.floor(range / step) * step; p <= range; p += step) {
     root.append(
-      svg('line', { class: 'grid', x1: LEFT, x2: plotRight, y1: y(v), y2: y(v) }),
-      svg('text', { class: 'tick', x: LEFT - 6, y: y(v) + 4, 'text-anchor': 'end' }, String(v)),
+      svg('line', { class: p === 0 ? 'zero' : 'grid', x1: LEFT, x2: plotRight, y1: y(p), y2: y(p) },
+        ...(p === 0 ? [title(`Your average: ${Math.round(meanVelocity)} of ${MAX_VELOCITY}`)] : [])),
+      svg('text', { class: 'tick', x: LEFT - 6, y: y(p) + 4, 'text-anchor': 'end' },
+        p === 0 ? 'avg' : `${p > 0 ? '+' : '−'}${Math.abs(p)}%`),
     );
   }
+  root.append(
+    svg('text', { class: 'axis-label harder', x: LEFT + 6, y: TOP + 12 }, 'Harder ↑'),
+    svg('text', { class: 'axis-label softer', x: LEFT + 6, y: H - BOTTOM - 6 }, 'Softer ↓'),
+  );
 
   const every = labelEvery(last - first, 16);
   for (let m = first; m <= last; m++) {
@@ -221,20 +240,17 @@ export function intensityChart(trace: SessionTrace, meanVelocity: number, dropou
     }
   }
 
-  root.append(
-    svg('line', { class: 'mean-line', x1: LEFT, x2: plotRight, y1: y(meanVelocity), y2: y(meanVelocity) },
-      title(`Session average ${Math.round(meanVelocity)}`)),
-  );
   if (hits.length > 1) {
-    const avg = rollingAverage(hits.map((h) => h.velocity as number));
+    const avg = rollingAverage(hits.map((h) => pct(h.velocity as number)));
     const points = hits.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
     root.append(svg('polyline', { class: 'rolling', points: points.join(' ') }, title(`Rolling average (${ROLLING_WINDOW} hits)`)));
   }
   for (const h of hits) {
     const v = h.velocity as number;
+    const p = pct(v);
     root.append(
-      svg('circle', { class: `dot ${h.result === 'anchor' ? 'perfect anchor' : h.result}`, cx: x(position(h, steps)), cy: y(v), r: 3.5 },
-        title(`Measure ${h.measure + 1}, step ${h.step + 1}: intensity ${v}`)),
+      svg('circle', { class: `dot ${h.result === 'anchor' ? 'perfect anchor' : h.result}`, cx: x(position(h, steps)), cy: y(p), r: 3.5 },
+        title(`Measure ${h.measure + 1}, step ${h.step + 1}: intensity ${v} (${p >= 0 ? '+' : '−'}${Math.abs(Math.round(p))}% vs average)`)),
     );
   }
   return el('div', { class: 'chart-wrap' }, root);

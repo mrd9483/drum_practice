@@ -349,6 +349,7 @@ function finish(endedEarly: boolean): void {
   clickGrid = null;
   countingIn = false;
   form.setPlayhead(null);
+  live.clearPopups();
   const started = session.started;
   const summary = session.summary();
   const cfg = sessionConfig;

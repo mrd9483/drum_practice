@@ -94,7 +94,7 @@ export class LiveView {
     this.lastHit.textContent = '—';
     this.lastHit.className = 'last-hit';
     this.recent.replaceChildren();
-    this.popups.replaceChildren();
+    this.clearPopups();
     this.velocities = [];
     this.intensity.hidden = true;
     this.setCounts({ perfect: 0, early: 0, late: 0, extra: 0, missed: 0 });
@@ -182,6 +182,11 @@ export class LiveView {
       this.velocities.length < MIN_HITS_FOR_VERDICT
         ? ''
         : `Evenness ${formatPercent(velocityStats(this.velocities).evennessPct)}`;
+  }
+
+  /** Removes popups still on screen, e.g. when the session ends so they don't cover the results. */
+  clearPopups(): void {
+    this.popups.replaceChildren();
   }
 
   /** Pops "Missed!" for a note whose window passed without a hit. */
