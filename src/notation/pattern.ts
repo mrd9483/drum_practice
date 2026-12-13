@@ -13,6 +13,8 @@ export interface NoteEntry {
   ticks: number;
   rest: boolean;
   tuplet?: true;
+  /** Accented note (drawn with >); only ever set on notes, never on rests. */
+  accent?: true;
 }
 
 export const TICKS_PER_BEAT = 12;
@@ -161,7 +163,7 @@ export function fitEntries(entries: readonly NoteEntry[], beats: number): NoteEn
     }
     // Triplet groups never cross a beat line, so only plain entries can straddle.
     const room = end - pos;
-    if (!e.tuplet && room >= 3) out.push({ ticks: longestUpTo(room), rest: e.rest });
+    if (!e.tuplet && room >= 3) out.push({ ...e, ticks: longestUpTo(room) });
     break;
   }
   return out;
@@ -169,25 +171,30 @@ export function fitEntries(entries: readonly NoteEntry[], beats: number): NoteEn
 
 /**
  * Step grid for the engine: the smallest subdivision in STEP_SUBDIVISIONS that puts every
- * note onset exactly on a step. An all-rest measure yields quarter steps, all off.
+ * note onset exactly on a step, plus which of those steps are accented. An all-rest
+ * measure yields quarter steps, all off.
  */
 export function toSteps(
   entries: readonly NoteEntry[],
   beats: number,
-): { subdivision: number; steps: boolean[] } {
+): { subdivision: number; steps: boolean[]; accents: boolean[] } {
   const end = beats * TICKS_PER_BEAT;
-  const onsets: number[] = [];
+  const onsets: Array<{ pos: number; accent: boolean }> = [];
   let pos = 0;
   for (const e of entries) {
-    if (!e.rest && pos < end) onsets.push(pos);
+    if (!e.rest && pos < end) onsets.push({ pos, accent: e.accent === true });
     pos += e.ticks;
   }
   const subdivision =
-    STEP_SUBDIVISIONS.find((s) => onsets.every((o) => o % (TICKS_PER_BEAT / s) === 0)) ?? TICKS_PER_BEAT;
+    STEP_SUBDIVISIONS.find((s) => onsets.every((o) => o.pos % (TICKS_PER_BEAT / s) === 0)) ?? TICKS_PER_BEAT;
   const unit = TICKS_PER_BEAT / subdivision;
   const steps = new Array<boolean>(beats * subdivision).fill(false);
-  for (const o of onsets) steps[o / unit] = true;
-  return { subdivision, steps };
+  const accents = new Array<boolean>(beats * subdivision).fill(false);
+  for (const o of onsets) {
+    steps[o.pos / unit] = true;
+    accents[o.pos / unit] = o.accent;
+  }
+  return { subdivision, steps, accents };
 }
 
 /** Rests filling [from, to), largest aligned plain value first. */
@@ -245,16 +252,20 @@ export function parseEntries(data: unknown): NoteEntry[] | null {
   const out: NoteEntry[] = [];
   for (const d of data) {
     if (typeof d !== 'object' || d === null) return null;
-    const { ticks, rest, tuplet } = d as Record<string, unknown>;
+    const { ticks, rest, tuplet, accent } = d as Record<string, unknown>;
     if (typeof ticks !== 'number' || typeof rest !== 'boolean') return null;
     if (tuplet !== undefined && tuplet !== true) return null;
-    out.push(tuplet ? { ticks, rest, tuplet: true } : { ticks, rest });
+    if (accent !== undefined && accent !== true) return null;
+    const e: NoteEntry = tuplet ? { ticks, rest, tuplet: true } : { ticks, rest };
+    if (accent && !rest) e.accent = true;
+    out.push(e);
   }
   return out;
 }
 
 const n = (ticks: number, rest = false): NoteEntry => ({ ticks, rest });
 const t = (ticks: number, rest = false): NoteEntry => ({ ticks, rest, tuplet: true });
+const a = (ticks: number): NoteEntry => ({ ticks, rest: false, accent: true });
 
 /** Repeats `cell` across the measure, finishing any leftover beats with quarter notes. */
 function repeatCell(cell: readonly NoteEntry[], beats: number): NoteEntry[] {
@@ -274,6 +285,8 @@ export const PRESETS: ReadonlyArray<{ id: string; label: string; cell: readonly 
   { id: 'shuffle', label: 'Shuffle (triplet, middle rest)', cell: [t(4), t(4, true), t(4)] },
   { id: 'syncopated', label: 'Syncopated 8ths (8 q 8)', cell: [n(6), n(12), n(6)] },
   { id: 'dotted', label: 'Dotted 8th + 16th', cell: [n(9), n(3)] },
+  { id: 'accented-eighths', label: '8ths, accent on the beat', cell: [a(6), n(6)] },
+  { id: 'accented-sixteenths', label: '16ths, accent on the beat', cell: [a(3), n(3), n(3), n(3)] },
 ];
 
 export function presetEntries(id: string, beats: number): NoteEntry[] {
@@ -284,8 +297,8 @@ export function presetEntries(id: string, beats: number): NoteEntry[] {
 
 export const defaultEntries = (beats: number): NoteEntry[] => presetEntries('quarters', beats);
 
-/** Short text token: value code, '.' per dot, 'r' for rests, e.g. "8.", "qr". */
+/** Short text token: '>' for an accent, value code, '.' per dot, 'r' for rests, e.g. "8.", "qr", ">16". */
 export function entryToken(e: NoteEntry): string {
   const { code, dots } = glyphOf(e);
-  return code + '.'.repeat(dots) + (e.rest ? 'r' : '');
+  return (e.accent ? '>' : '') + code + '.'.repeat(dots) + (e.rest ? 'r' : '');
 }

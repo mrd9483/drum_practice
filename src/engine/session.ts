@@ -12,6 +12,7 @@ export function validateConfig(c: SessionConfig): string | null {
     return `Pattern must have exactly ${expectedLen} steps (beats per measure × subdivision).`;
   }
   if (!c.steps.some(Boolean)) return 'Pattern must have at least one active step.';
+  if (c.accents !== undefined && c.accents.length !== expectedLen) return 'Accents must match the pattern’s steps.';
   if (!Number.isFinite(c.toleranceMs) || c.toleranceMs < 0) {
     return 'Tolerance must be a non-negative number of milliseconds.';
   }

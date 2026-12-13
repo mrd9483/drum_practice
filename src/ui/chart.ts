@@ -1,11 +1,12 @@
 import {
   MAX_VELOCITY,
   ROLLING_WINDOW,
-  intensityHits,
+  intensityPoints,
   position,
   rollingAverage,
   scoredHits,
   type Dropout,
+  type IntensityAnalysis,
   type MeasureMean,
   type SessionTrace,
   type TraceHit,
@@ -183,19 +184,18 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
 const EVEN_BAND_PCT = 10;
 
 /**
- * Intensity of each hit as % above/below the session average (the middle line), with a
- * rolling average and an "even" band; aligned with the deviation chart. Drop-out points are
- * marked like there.
+ * Intensity of each hit as % above/below its group's average (the middle line; accents and
+ * other notes each have their own), with a rolling average and an "even" band; aligned with
+ * the deviation chart. Accented hits are triangles. Drop-out points are marked like there.
  */
-export function intensityChart(trace: SessionTrace, meanVelocity: number, dropout: Dropout | null): HTMLElement {
+export function intensityChart(trace: SessionTrace, analysis: IntensityAnalysis, dropout: Dropout | null): HTMLElement {
   const H = 200;
   const TOP = 16;
   const BOTTOM = 26;
   const { x, first, last } = xScale(trace);
   const steps = trace.stepsPerMeasure;
-  const hits = intensityHits(trace);
-  const pct = (v: number): number => ((v - meanVelocity) / meanVelocity) * 100;
-  const maxAbs = Math.max(0, ...hits.map((h) => Math.abs(pct(h.velocity as number))));
+  const points = intensityPoints(trace);
+  const maxAbs = Math.max(0, ...points.map((p) => Math.abs(p.levelPct)));
   const range = Math.min(100, Math.max(25, 1.2 * maxAbs));
   const y = (p: number): number => TOP + ((range - Math.max(-range, Math.min(range, p))) / (2 * range)) * (H - TOP - BOTTOM);
   const plotRight = W - RIGHT;
@@ -211,11 +211,15 @@ export function intensityChart(trace: SessionTrace, meanVelocity: number, dropou
     svg('rect', { class: 'tol-band', x: LEFT, y: y(band), width: plotRight - LEFT, height: y(-band) - y(band) },
       title(`Even zone: within ±${EVEN_BAND_PCT}% of your average`)),
   );
+  const { accents, others } = analysis;
+  const averages = [accents && `accents ${Math.round(accents.mean)}`, others && `${accents ? 'other notes ' : ''}${Math.round(others.mean)}`]
+    .filter(Boolean)
+    .join(', ');
   const step = tickStep(range, 2);
   for (let p = -Math.floor(range / step) * step; p <= range; p += step) {
     root.append(
       svg('line', { class: p === 0 ? 'zero' : 'grid', x1: LEFT, x2: plotRight, y1: y(p), y2: y(p) },
-        ...(p === 0 ? [title(`Your average: ${Math.round(meanVelocity)} of ${MAX_VELOCITY}`)] : [])),
+        ...(p === 0 ? [title(`Your average: ${averages} (of ${MAX_VELOCITY})`)] : [])),
       svg('text', { class: 'tick', x: LEFT - 6, y: y(p) + 4, 'text-anchor': 'end' },
         p === 0 ? 'avg' : `${p > 0 ? '+' : '−'}${Math.abs(p)}%`),
     );
@@ -240,20 +244,35 @@ export function intensityChart(trace: SessionTrace, meanVelocity: number, dropou
     }
   }
 
-  if (hits.length > 1) {
-    const avg = rollingAverage(hits.map((h) => pct(h.velocity as number)));
-    const points = hits.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
-    root.append(svg('polyline', { class: 'rolling', points: points.join(' ') }, title(`Rolling average (${ROLLING_WINDOW} hits)`)));
+  if (points.length > 1) {
+    const avg = rollingAverage(points.map((p) => p.levelPct));
+    const line = points.map((p, i) => `${x(position(p.hit, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
+    root.append(svg('polyline', { class: 'rolling', points: line.join(' ') }, title(`Rolling average (${ROLLING_WINDOW} hits)`)));
   }
-  for (const h of hits) {
-    const v = h.velocity as number;
-    const p = pct(v);
+  for (const { hit: h, accent, levelPct: p } of points) {
+    const cx = x(position(h, steps));
+    const cy = y(p);
+    const cls = `dot ${h.result === 'anchor' ? 'perfect anchor' : h.result}`;
+    const rounded = Math.round(p);
+    const tip = title(
+      `Measure ${h.measure + 1}, step ${h.step + 1}${accent ? ' (accent)' : ''}: intensity ${h.velocity} ` +
+        `(${rounded >= 0 ? '+' : '−'}${Math.abs(rounded)}% vs ${accent ? 'accent ' : ''}average)`,
+    );
     root.append(
-      svg('circle', { class: `dot ${h.result === 'anchor' ? 'perfect anchor' : h.result}`, cx: x(position(h, steps)), cy: y(p), r: 3.5 },
-        title(`Measure ${h.measure + 1}, step ${h.step + 1}: intensity ${v} (${p >= 0 ? '+' : '−'}${Math.abs(Math.round(p))}% vs average)`)),
+      accent
+        ? svg('path', { class: cls, d: `M${cx} ${cy - 5}L${cx + 5} ${cy + 4}L${cx - 5} ${cy + 4}Z` }, tip)
+        : svg('circle', { class: cls, cx, cy, r: 3.5 }, tip),
     );
   }
-  return el('div', { class: 'chart-wrap' }, root);
+  if (!accents || !others) return el('div', { class: 'chart-wrap' }, root);
+  const item = (cls: string, label: string): HTMLElement =>
+    el('span', { class: 'legend-item' }, el('span', { class: `swatch ${cls}` }), label);
+  return el(
+    'div',
+    { class: 'chart-wrap' },
+    root,
+    el('div', { class: 'chart-legend' }, item('accent-tri', 'Accent'), item('other-dot', 'Other note'), item('band', `Within ±${EVEN_BAND_PCT}% of the average`)),
+  );
 }
 
 /** Bars of mean deviation per measure, aligned under the deviation chart. */

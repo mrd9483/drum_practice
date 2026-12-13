@@ -21,6 +21,8 @@ export interface SessionTrace {
   toleranceMs: number;
   hits: TraceHit[];
   missed: NotePos[];
+  /** Accented steps (index = step within the measure); absent when the pattern has none. */
+  accents?: boolean[];
 }
 
 export type DriftVerdict = 'steady' | 'dragging' | 'rushing' | 'insufficient';
@@ -160,69 +162,144 @@ export const INTENSITY_VERDICT_LABEL: Record<IntensityVerdict, string> = {
   insufficient: 'not enough hits',
 };
 
-export interface VelocityStats {
+/** One hit's intensity; accented and other hits are each judged against their own average. */
+export interface IntensitySample {
+  velocity: number;
+  accent: boolean;
+}
+
+/**
+ * Each sample's level relative to the average of its own group (accents / other notes), in
+ * %: +10 = 10% harder than that group's average. Accents are meant to be louder, so judging
+ * them against the other notes would count every accent as uneven; how much louder they
+ * are is reported, not scored.
+ */
+export function relativeLevels(samples: readonly IntensitySample[]): number[] {
+  const groupMean = (accent: boolean): number =>
+    mean(samples.filter((s) => s.accent === accent).map((s) => s.velocity));
+  const accentMean = groupMean(true);
+  const otherMean = groupMean(false);
+  return samples.map((s) => (s.velocity / (s.accent ? accentMean : otherMean) - 1) * 100);
+}
+
+const evennessOf = (levels: readonly number[]): number =>
+  Math.max(0, 100 - Math.sqrt(mean(levels.map((l) => l * l))));
+
+/**
+ * 100 − RMS of the relative levels, floored at 0: every hit at its group's average scores
+ * 100; a spread of ±10% around it scores 90. Needs at least one sample.
+ */
+export function evennessPct(samples: readonly IntensitySample[]): number {
+  return evennessOf(relativeLevels(samples));
+}
+
+/** Start-to-end change of relative levels (see relativeLevels), in % of the group's average. */
+export interface IntensityTrend {
+  /** Mean level of the first / last third of the hits. */
+  firstThirdPct: number;
+  lastThirdPct: number;
+  /** lastThirdPct − firstThirdPct. */
+  changePct: number;
+}
+
+function trendOf(levels: readonly number[]): IntensityTrend {
+  const third = Math.floor(levels.length / 3);
+  const firstThirdPct = mean(levels.slice(0, third));
+  const lastThirdPct = mean(levels.slice(levels.length - third));
+  return { firstThirdPct, lastThirdPct, changePct: lastThirdPct - firstThirdPct };
+}
+
+/** Intensity of one group of hits (accents or the other notes). */
+export interface GroupIntensity {
+  hits: number;
   mean: number;
   /** Population standard deviation. */
   spread: number;
-  /**
-   * 100 × (1 − spread / mean), floored at 0: every hit at one velocity scores 100; a spread
-   * of ±10% around the average scores 90.
-   */
-  evennessPct: number;
+  /** null below MIN_HITS_FOR_VERDICT hits in the group. */
+  trend: IntensityTrend | null;
 }
 
-/** Stats of a non-empty list of velocities (all ≥ 1). */
-export function velocityStats(velocities: readonly number[]): VelocityStats {
-  const m = mean(velocities);
-  const spread = Math.sqrt(mean(velocities.map((v) => (v - m) ** 2)));
-  return { mean: m, spread, evennessPct: Math.max(0, 100 * (1 - spread / m)) };
+function groupIntensity(points: readonly IntensityPoint[]): GroupIntensity | null {
+  if (points.length === 0) return null;
+  const vs = points.map((p) => p.hit.velocity as number);
+  const m = mean(vs);
+  return {
+    hits: vs.length,
+    mean: m,
+    spread: Math.sqrt(mean(vs.map((v) => (v - m) ** 2))),
+    trend: points.length < MIN_HITS_FOR_VERDICT ? null : trendOf(points.map((p) => p.levelPct)),
+  };
 }
 
 export interface IntensityAnalysis {
   verdict: IntensityVerdict;
+  /**
+   * Which group the fading/building verdict is about: the group whose level changed most.
+   * null when the pattern doesn't mix accents and other notes (then all hits are one group).
+   */
+  verdictGroup: 'accents' | 'others' | null;
   /** Hits with an intensity: scored hits and the anchor; extras (flams, doubles) are left out. */
   hits: number;
-  meanVelocity: number;
-  spread: number;
+  /** Unaccented / accented hits; null for a group with no hits. */
+  others: GroupIntensity | null;
+  accents: GroupIntensity | null;
   /** null below MIN_HITS_FOR_VERDICT. */
   evennessPct: number | null;
-  firstThirdMean: number | null;
-  lastThirdMean: number | null;
-  /** lastThirdMean − firstThirdMean. */
-  change: number | null;
-  /** |change| beyond this counts as fading / building. */
-  threshold: number;
+  /** |trend change| beyond this counts as fading / building. */
+  thresholdPct: number;
 }
 
-/** Hits carrying an intensity, extras excluded, ordered by musical position. */
-export function intensityHits(trace: SessionTrace): TraceHit[] {
+/** A hit with an intensity, whether its note is accented, and its level vs its group's average. */
+export interface IntensityPoint {
+  hit: TraceHit;
+  accent: boolean;
+  levelPct: number;
+}
+
+/** Hits carrying an intensity, extras excluded, ordered by musical position, with their relative levels. */
+export function intensityPoints(trace: SessionTrace): IntensityPoint[] {
   const s = trace.stepsPerMeasure;
-  return trace.hits
+  const hits = trace.hits
     .filter((h) => h.velocity !== undefined && h.result !== 'extra')
     .sort((a, b) => position(a, s) - position(b, s));
+  const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: trace.accents?.[h.step] === true }));
+  const levels = relativeLevels(samples);
+  return hits.map((hit, i) => ({ hit, accent: samples[i].accent, levelPct: levels[i] }));
 }
 
-/** Evenness and trend of hit intensity; null when no hit has one (keyboard/TAP sessions). */
+/**
+ * Evenness and trend of hit intensity; null when no hit has one (keyboard/TAP sessions).
+ * The trend is judged per group, so other notes fading under steady accents still shows.
+ */
 export function analyzeIntensity(trace: SessionTrace): IntensityAnalysis | null {
-  const vs = intensityHits(trace).map((h) => h.velocity as number);
-  if (vs.length === 0) return null;
-  const stats = velocityStats(vs);
-  const threshold = Math.max(5, 0.08 * stats.mean);
-  const base = { hits: vs.length, meanVelocity: stats.mean, spread: stats.spread, threshold };
-  if (vs.length < MIN_HITS_FOR_VERDICT) {
-    return { ...base, verdict: 'insufficient', evennessPct: null, firstThirdMean: null, lastThirdMean: null, change: null };
+  const points = intensityPoints(trace);
+  if (points.length === 0) return null;
+  const others = groupIntensity(points.filter((p) => !p.accent));
+  const accents = groupIntensity(points.filter((p) => p.accent));
+  const overallMean = mean(points.map((p) => p.hit.velocity as number));
+  // 8%, but at least 5 velocity steps so soft playing isn't judged on MIDI noise.
+  const thresholdPct = Math.max(8, (5 / overallMean) * 100);
+  const base = { hits: points.length, others, accents, thresholdPct };
+  if (points.length < MIN_HITS_FOR_VERDICT) {
+    return { ...base, verdict: 'insufficient', verdictGroup: null, evennessPct: null };
   }
-  const third = Math.floor(vs.length / 3);
-  const firstThirdMean = mean(vs.slice(0, third));
-  const lastThirdMean = mean(vs.slice(vs.length - third));
-  const change = lastThirdMean - firstThirdMean;
+  const levels = points.map((p) => p.levelPct);
+  const groups = (
+    [
+      ['accents', accents?.trend],
+      ['others', others?.trend],
+    ] as const
+  ).filter((g): g is readonly ['accents' | 'others', IntensityTrend] => g[1] != null);
+  // Both groups too small for their own trend: fall back to all hits together.
+  const [group, trend] = groups.length
+    ? groups.reduce((a, b) => (Math.abs(b[1].changePct) > Math.abs(a[1].changePct) ? b : a))
+    : [null, trendOf(levels)];
+  const change = trend.changePct;
   return {
     ...base,
-    verdict: change < -threshold ? 'fading' : change > threshold ? 'building' : 'steady',
-    evennessPct: stats.evennessPct,
-    firstThirdMean,
-    lastThirdMean,
-    change,
+    verdict: change < -thresholdPct ? 'fading' : change > thresholdPct ? 'building' : 'steady',
+    verdictGroup: accents && others ? group : null,
+    evennessPct: evennessOf(levels),
   };
 }
 
@@ -322,5 +399,6 @@ export function traceFromSummary(summary: Summary, config: SessionConfig): Sessi
       ...(h.velocity === undefined ? {} : { velocity: h.velocity }),
     })),
     missed: summary.missedNotes.map(({ measure, step }) => ({ measure, step })),
+    ...(config.accents?.some(Boolean) ? { accents: [...config.accents] } : {}),
   };
 }

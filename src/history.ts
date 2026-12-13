@@ -22,6 +22,8 @@ export interface StoredTrace {
   steps: number;
   hits: [number, number, number, ResultCode, number?][];
   missed: [number, number][];
+  /** Accented steps of the pattern; absent when it had none. */
+  accents?: number[];
 }
 
 export interface HistoryEntry {
@@ -64,21 +66,26 @@ export const MAX_TRACED_HISTORY = 50;
 
 /**
  * Readable rhythm of a step pattern as note values — w h q 8 16, "." dotted, "r" rest,
- * triplet groups as "3[8 8r 8]". A measure that repeats one whole-beat cell is written
- * once with its count, e.g. "4× 8 16 16"; otherwise every value is listed.
+ * ">" accent, triplet groups as "3[8 8r 8]". A measure that repeats one whole-beat cell is
+ * written once with its count, e.g. "4× >8 16 16"; otherwise every value is listed.
  */
-export function patternString(steps: readonly boolean[], subdivision: number): string {
+export function patternString(steps: readonly boolean[], subdivision: number, accents?: readonly boolean[]): string {
   const entries = fromSteps(steps, subdivision);
+  const unit = TICKS_PER_BEAT / subdivision;
   const beats = steps.length / subdivision;
   // Each beat's values, so repeated cells can be found (fromSteps never crosses a beat).
   const perBeat: string[][] = Array.from({ length: beats }, () => []);
   let pos = 0;
   for (let i = 0; i < entries.length; ) {
-    const e = entries[i];
-    const size = e.tuplet ? 3 : 1;
-    const text = entries.slice(i, i + size).map(entryToken).join(' ');
-    perBeat[Math.floor(pos / TICKS_PER_BEAT)].push(e.tuplet ? `3[${text}]` : text);
-    pos += e.ticks * size;
+    const start = pos;
+    const size = entries[i].tuplet ? 3 : 1;
+    const tokens: string[] = [];
+    for (const e of entries.slice(i, i + size)) {
+      tokens.push(entryToken(!e.rest && accents?.[pos / unit] ? { ...e, accent: true } : e));
+      pos += e.ticks;
+    }
+    const text = tokens.join(' ');
+    perBeat[Math.floor(start / TICKS_PER_BEAT)].push(size === 3 ? `3[${text}]` : text);
     i += size;
   }
   const beatTexts = perBeat.map((b) => b.join(' '));
@@ -106,7 +113,7 @@ export function makeHistoryEntry(
     bpm: config.bpm,
     beatsPerMeasure: config.beatsPerMeasure,
     subdivision: config.subdivision,
-    pattern: patternString(config.steps, config.subdivision),
+    pattern: patternString(config.steps, config.subdivision, config.accents),
     toleranceMs: config.toleranceMs,
     endedEarly,
     totalExpected: summary.totalExpected,
@@ -132,7 +139,7 @@ export type CompareKey = Pick<HistoryEntry, 'bpm' | 'pattern' | 'beatsPerMeasure
 
 export const compareKey = (config: SessionConfig): CompareKey => ({
   bpm: config.bpm,
-  pattern: patternString(config.steps, config.subdivision),
+  pattern: patternString(config.steps, config.subdivision, config.accents),
   beatsPerMeasure: config.beatsPerMeasure,
   lengthMeasures: config.lengthMeasures,
 });
@@ -157,6 +164,7 @@ function encodeTrace(t: SessionTrace): StoredTrace {
       return h.velocity === undefined ? base : [...base, h.velocity];
     }),
     missed: t.missed.map((m) => [m.measure, m.step]),
+    ...(t.accents ? { accents: t.accents.flatMap((on, step) => (on ? [step] : [])) } : {}),
   };
 }
 
@@ -175,6 +183,7 @@ export function entryTrace(entry: HistoryEntry): SessionTrace | null {
       ...(velocity === undefined ? {} : { velocity }),
     })),
     missed: t.missed.map(([measure, step]) => ({ measure, step })),
+    ...(t.accents ? { accents: Array.from({ length: t.steps }, (_, step) => t.accents?.includes(step) === true) } : {}),
   };
 }
 
@@ -197,7 +206,9 @@ function isStoredTrace(v: unknown): v is StoredTrace {
         (h[4] === undefined || (Number.isInteger(h[4]) && (h[4] as number) >= 1 && (h[4] as number) <= MAX_VELOCITY)),
     ) &&
     Array.isArray(t.missed) &&
-    t.missed.every((m) => isNumberTuple(m, 2))
+    t.missed.every((m) => isNumberTuple(m, 2)) &&
+    (t.accents === undefined ||
+      (Array.isArray(t.accents) && t.accents.every((s) => Number.isInteger(s) && s >= 0 && s < (t.steps as number))))
   );
 }
 

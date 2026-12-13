@@ -49,6 +49,28 @@ describe('analyzeIntensity', () => {
     expect(analyzeIntensity(withVelocities(Array(12).fill(90), [flam]))).toMatchObject({ evennessPct: 100, hits: 12 });
   });
 
+  it('judges accents and other notes each against their own average', () => {
+    // Accent on every beat at 120, the 8th after it at 80: perfectly even within each group.
+    const vs = Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? 120 : 80));
+    const accented = withVelocities(vs);
+    expect(analyzeIntensity(accented)?.evennessPct).toBeLessThan(85);
+    accented.accents = [true, false, true, false];
+    expect(analyzeIntensity(accented)).toMatchObject({
+      evennessPct: 100,
+      verdict: 'steady',
+      accents: { hits: 6, mean: 120 },
+      others: { hits: 6, mean: 80 },
+    });
+  });
+
+  it('finds fading even when accents stay strong', () => {
+    // Accents hold at 120 while the other notes fade from 95 to 65.
+    const vs = Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? 120 : 95 - (30 * i) / 11));
+    const t = withVelocities(vs);
+    t.accents = [true, false, true, false];
+    expect(analyzeIntensity(t)).toMatchObject({ verdict: 'fading', verdictGroup: 'others' });
+  });
+
   it('withholds a verdict below the minimum hit count', () => {
     expect(analyzeIntensity(withVelocities([90, 90, 90]))).toMatchObject({ verdict: 'insufficient', evennessPct: null, hits: 3 });
   });

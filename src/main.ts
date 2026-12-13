@@ -433,7 +433,7 @@ function handleHit(rawTimeMs: number, kind: InputKind, velocity?: number): void 
   sessionKinds.push(kind);
   showSessionOffset(kind);
   counts[event.result]++;
-  live.showHit(event);
+  live.showHit(event, sessionConfig?.accents?.[event.step] === true);
   live.setCounts(counts);
   if (!wasStarted && sessionConfig) {
     live.setStatus(playingStatus());

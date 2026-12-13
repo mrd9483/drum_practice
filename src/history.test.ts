@@ -68,6 +68,19 @@ describe('history serialization', () => {
     expect(parseHistory(JSON.stringify({ not: 'a list' }))).toEqual([]);
   });
 
+  it('marks accents in the pattern text and keeps them with the per-hit data', () => {
+    expect(patternString(pat('xxxxxxxx'), 2, pat('x-x-x-x-'))).toBe('4× >8 8');
+    expect(patternString(pat('xxxx'), 1, pat('x---'))).toBe('>q q q q');
+    const config = { ...defaultConfig(), accents: [true, false, false, false] };
+    const entry = makeHistoryEntry(config, summary, new Date('2026-01-01T10:00:00Z'), false, { kind: 'midi', offsetMs: 0 });
+    expect(entry.pattern).toBe('>q q q q');
+    expect(compareKey(config).pattern).not.toBe(compareKey(defaultConfig()).pattern);
+    const [parsed] = parseHistory(JSON.stringify([entry]));
+    expect(entryTrace(parsed)?.accents).toEqual([true, false, false, false]);
+    const bad = { ...entry, trace: { ...entry.trace, accents: [9] } };
+    expect(parseHistory(JSON.stringify([bad]))[0].trace).toBeUndefined();
+  });
+
   it('keeps MIDI intensity per hit and the session evenness', () => {
     const velocities = [100, 96, 30, 104];
     const midi: Summary = { ...summary, hits: summary.hits.map((h, i) => ({ ...h, velocity: velocities[i] })) };

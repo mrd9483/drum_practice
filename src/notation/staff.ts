@@ -1,8 +1,10 @@
 import {
+  Articulation,
   Beam,
   Dot,
   Formatter,
   Fraction,
+  Modifier,
   Renderer,
   Stave,
   StaveNote,
@@ -69,6 +71,7 @@ export class StaffView {
         alignCenter: e.rest && e.ticks === beats * 12,
       });
       if (dots) Dot.buildAndAttach([note], { all: true });
+      if (e.accent) note.addModifier(new Articulation('a>').setPosition(Modifier.Position.ABOVE));
       if (i >= explicitCount) note.addClass('padded');
       return note;
     });

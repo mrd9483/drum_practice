@@ -267,6 +267,8 @@ td.pattern { font-family: ui-monospace, Menlo, monospace; }
 .swatch.rolling, .swatch.line-dev { background: var(--accent); }
 .swatch.line-perfect { background: var(--perfect); }
 .swatch.band { border-radius: 2px; background: var(--perfect); opacity: 0.25; }
+.swatch.accent-tri { border-radius: 0; background: var(--muted); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.swatch.other-dot { background: var(--muted); }
 .progress { margin-bottom: 8px; }
 tr.selectable { cursor: pointer; }
 tr.selectable:hover td { background: var(--card-2); }

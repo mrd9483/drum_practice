@@ -54,6 +54,7 @@ export class ConfigForm {
   private stepToItem: number[] = [];
   private dotted = false;
   private rest = false;
+  private accent = false;
   private disabled = false;
   private readonly bpm;
   private readonly beats;
@@ -63,6 +64,7 @@ export class ConfigForm {
   private readonly durationButtons = new Map<DurationId, HTMLButtonElement>();
   private readonly dottedButton = glyphButton('\uECA5\uECB7', 'Dotted');
   private readonly restButton = glyphButton('\uE4E5', 'Rest');
+  private readonly accentButton = glyphButton('\uE4A0', 'Accent');
   private readonly undoButton = el('button', { type: 'button' }, 'Undo');
   private readonly clearButton = el('button', { type: 'button' }, 'Clear');
   private readonly presets = el('select', { 'aria-label': 'Preset pattern' });
@@ -111,6 +113,12 @@ export class ConfigForm {
     });
     this.restButton.addEventListener('click', () => {
       this.rest = !this.rest;
+      if (this.rest) this.accent = false;
+      this.updatePalette();
+    });
+    this.accentButton.addEventListener('click', () => {
+      this.accent = !this.accent;
+      if (this.accent) this.rest = false;
       this.updatePalette();
     });
     this.undoButton.addEventListener('click', () => this.edit(this.shownEntries().slice(0, -1)));
@@ -132,10 +140,14 @@ export class ConfigForm {
         'div',
         { class: 'palette' },
         durations,
-        el('div', { class: 'palette-group' }, this.dottedButton, this.restButton),
+        el('div', { class: 'palette-group' }, this.dottedButton, this.accentButton, this.restButton),
         el('div', { class: 'palette-group' }, this.undoButton, this.clearButton, this.presets),
       ),
-      el('p', { class: 'hint' }, 'Add notes left to right; click a note in the staff to turn it into a rest and back.'),
+      el(
+        'p',
+        { class: 'hint' },
+        'Add notes left to right. Click a note in the staff to cycle it: note → accented → rest → note.',
+      ),
       this.staff.element,
       this.error,
     );
@@ -184,17 +196,20 @@ export class ConfigForm {
     const shown = this.shownEntries();
     const entry = entryFor(id, this.dotted, this.rest);
     if (!entry || !canAppend(shown, this.patternBeats, entry)) return;
+    if (this.accent) entry.accent = true;
     this.dotted = false;
     this.rest = false;
+    this.accent = false;
     this.edit([...shown, entry]);
   }
 
-  /** Flips a rendered item between note and rest; padding rests become real entries first. */
+  /** Cycles a rendered item note → accented → rest → note; padding rests become real entries first. */
   private toggleItem(index: number): void {
     const shown = this.shownEntries();
     const items = [...shown, ...paddingFor(shown, this.patternBeats)];
     const next = items.slice(0, Math.max(index + 1, shown.length));
-    next[index] = { ...next[index], rest: !next[index].rest };
+    const { accent, ...plain } = next[index];
+    next[index] = plain.rest ? { ...plain, rest: false } : accent ? { ...plain, rest: true } : { ...plain, accent: true };
     this.edit(next);
   }
 
@@ -211,9 +226,11 @@ export class ConfigForm {
     const shown = this.shownEntries();
     const items = [...shown, ...paddingFor(shown, beats)];
     this.staff.render(items, shown.length, beats);
-    const { subdivision, steps } = toSteps(shown, beats);
+    const { subdivision, steps, accents } = toSteps(shown, beats);
     this.config.subdivision = subdivision;
     this.config.steps = steps;
+    if (accents.some(Boolean)) this.config.accents = accents;
+    else delete this.config.accents;
 
     const unit = TICKS_PER_BEAT / subdivision;
     this.stepToItem = [];
@@ -236,8 +253,10 @@ export class ConfigForm {
     for (const [id, btn] of this.durationButtons) btn.disabled = this.disabled || !fits(id, this.dotted);
     this.dottedButton.disabled = this.disabled || !PALETTE.some((p) => fits(p.id, true));
     this.restButton.disabled = this.disabled;
+    this.accentButton.disabled = this.disabled;
     this.dottedButton.setAttribute('aria-pressed', String(this.dotted));
     this.restButton.setAttribute('aria-pressed', String(this.rest));
+    this.accentButton.setAttribute('aria-pressed', String(this.accent));
     this.undoButton.disabled = this.disabled || shown.length === 0;
     this.clearButton.disabled = this.disabled || shown.length === 0;
     this.presets.disabled = this.disabled;

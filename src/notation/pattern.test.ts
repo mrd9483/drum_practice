@@ -3,9 +3,11 @@ import {
   canAppend,
   entryFor,
   fitEntries,
+  entryToken,
   fromSteps,
   isValidEntryList,
   paddingFor,
+  parseEntries,
   PRESETS,
   presetEntries,
   toSteps,
@@ -42,19 +44,28 @@ describe('toSteps', () => {
     expect(toSteps([n(6), t(2), t(2), t(2, true)], 1)).toEqual({
       subdivision: 6,
       steps: [true, false, false, true, true, false],
+      accents: [false, false, false, false, false, false],
     });
   });
 
   it('places onsets after explicit rests and yields an empty grid for silence', () => {
     expect(grid(toSteps([n(12, true), n(6, true), n(6)], 3).steps)).toBe('---x--');
-    expect(toSteps([], 3)).toEqual({ subdivision: 1, steps: [false, false, false] });
+    expect(toSteps([], 3)).toEqual({ subdivision: 1, steps: [false, false, false], accents: [false, false, false] });
+  });
+
+  it('marks the steps of accented notes', () => {
+    const out = toSteps(presetEntries('accented-eighths', 2), 2);
+    expect(grid(out.steps)).toBe('xxxx');
+    expect(grid(out.accents)).toBe('x-x-');
+    expect(grid(toSteps([{ ticks: 6, rest: false }, { ticks: 6, rest: false, accent: true }], 1).accents)).toBe('-x');
   });
 
   it('round-trips with fromSteps for every preset in odd and even meters', () => {
     for (const p of PRESETS) {
       for (const beats of [3, 4, 5]) {
         const { subdivision, steps } = toSteps(presetEntries(p.id, beats), beats);
-        expect(toSteps(fromSteps(steps, subdivision), beats), `${p.id} in ${beats}/4`).toEqual({
+        const back = toSteps(fromSteps(steps, subdivision), beats);
+        expect({ subdivision: back.subdivision, steps: back.steps }, `${p.id} in ${beats}/4`).toEqual({
           subdivision,
           steps,
         });
@@ -96,6 +107,24 @@ describe('palette entries', () => {
     expect(entryFor('16', true, false)).toBeNull();
     expect(entryFor('8t', true, false)).toBeNull();
     expect(entryFor('q', false, true)).toEqual(n(12, true));
+  });
+});
+
+describe('accents', () => {
+  it('stores accents only on notes and rejects malformed values', () => {
+    expect(parseEntries([{ ticks: 12, rest: false, accent: true }, { ticks: 12, rest: true, accent: true }])).toEqual([
+      { ticks: 12, rest: false, accent: true },
+      n(12, true),
+    ]);
+    expect(parseEntries([{ ticks: 12, rest: false, accent: 'yes' }])).toBeNull();
+  });
+
+  it('writes accents as ">" in tokens and keeps them when a note is shortened', () => {
+    expect(entryToken({ ticks: 3, rest: false, accent: true })).toBe('>16');
+    expect(fitEntries([n(24), { ticks: 24, rest: false, accent: true }], 3)).toEqual([
+      n(24),
+      { ticks: 12, rest: false, accent: true },
+    ]);
   });
 });
 

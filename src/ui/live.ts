@@ -1,4 +1,4 @@
-import { MAX_VELOCITY, MIN_HITS_FOR_VERDICT, velocityStats } from '../analysis';
+import { MAX_VELOCITY, MIN_HITS_FOR_VERDICT, evennessPct, type IntensitySample } from '../analysis';
 import type { HitEvent, HitResult } from '../engine';
 import { describeHit, formatClock, formatPercent, formatSignedMs, RESULT_LABEL } from '../format';
 import { el } from './dom';
@@ -57,8 +57,8 @@ export class LiveView {
     this.intensityValue,
     this.evenness,
   );
-  /** Velocities of this session's non-extra hits, for the running evenness. */
-  private velocities: number[] = [];
+  /** Intensities of this session's non-extra hits, for the running evenness. */
+  private samples: IntensitySample[] = [];
   private readonly countEls = new Map<keyof LiveCounts, HTMLElement>();
 
   constructor() {
@@ -95,7 +95,7 @@ export class LiveView {
     this.lastHit.className = 'last-hit';
     this.recent.replaceChildren();
     this.clearPopups();
-    this.velocities = [];
+    this.samples = [];
     this.intensity.hidden = true;
     this.setCounts({ perfect: 0, early: 0, late: 0, extra: 0, missed: 0 });
   }
@@ -153,7 +153,8 @@ export class LiveView {
     }
   }
 
-  showHit(e: HitEvent): void {
+  /** `accent`: the hit's note is accented in the pattern. */
+  showHit(e: HitEvent, accent: boolean): void {
     this.lastHit.textContent = describeHit(e);
     this.lastHit.className = `last-hit ${e.result}`;
     const v = e.velocity;
@@ -161,27 +162,27 @@ export class LiveView {
       'li',
       {
         class: `chip ${e.result}${v === undefined ? '' : ' has-v'}`,
-        title: `${RESULT_LABEL[e.result]} — measure ${e.measure + 1}${v === undefined ? '' : `, intensity ${v}`}`,
+        title:
+          `${RESULT_LABEL[e.result]} — measure ${e.measure + 1}${accent ? ', accent' : ''}` +
+          `${v === undefined ? '' : `, intensity ${v}`}`,
       },
       chipText(e.result, e.deviationMs),
     );
     if (v !== undefined) chip.style.setProperty('--v', String(v / MAX_VELOCITY));
     this.recent.prepend(chip);
     while (this.recent.childElementCount > MAX_RECENT) this.recent.lastElementChild?.remove();
-    if (v !== undefined) this.showIntensity(v, e.result !== 'extra');
+    if (v !== undefined) this.showIntensity(v, accent, e.result !== 'extra');
     this.popup(e.result, e.result === 'extra' ? null : formatSignedMs(e.deviationMs), v);
   }
 
   /** `counted`: false for extras (flams, doubles), which don't count toward evenness. */
-  private showIntensity(velocity: number, counted: boolean): void {
-    if (counted) this.velocities.push(velocity);
+  private showIntensity(velocity: number, accent: boolean, counted: boolean): void {
+    if (counted) this.samples.push({ velocity, accent });
     this.intensity.hidden = false;
     this.intensityFill.style.width = `${(velocity / MAX_VELOCITY) * 100}%`;
-    this.intensityValue.textContent = String(velocity);
+    this.intensityValue.textContent = accent ? `${velocity} >` : String(velocity);
     this.evenness.textContent =
-      this.velocities.length < MIN_HITS_FOR_VERDICT
-        ? ''
-        : `Evenness ${formatPercent(velocityStats(this.velocities).evennessPct)}`;
+      this.samples.length < MIN_HITS_FOR_VERDICT ? '' : `Evenness ${formatPercent(evennessPct(this.samples))}`;
   }
 
   /** Removes popups still on screen, e.g. when the session ends so they don't cover the results. */

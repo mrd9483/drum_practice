@@ -7,6 +7,8 @@ export interface SessionConfig {
   subdivision: number;
   /** Length beatsPerMeasure * subdivision, at least one true. */
   steps: boolean[];
+  /** Accented steps, same length as `steps`; absent when the pattern has no accents. Not used for timing. */
+  accents?: boolean[];
   /** Max |deviation| still counted as perfect, e.g. 30. */
   toleranceMs: number;
   /** Measures of silence that end the session, e.g. 8. Unused when lengthMeasures is set. */

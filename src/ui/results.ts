@@ -8,6 +8,7 @@ import {
   traceFromSummary,
   type DriftAnalysis,
   type Dropout,
+  type GroupIntensity,
   type IntensityAnalysis,
   type PartStats,
   type SessionTrace,
@@ -183,15 +184,28 @@ function dropoutSplit(trace: SessionTrace, dropout: Dropout): HTMLElement {
 }
 
 function intensityDetails(a: IntensityAnalysis): string {
-  const signed = (v: number): string => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v))}`;
-  const details = [`Average ${Math.round(a.meanVelocity)} ± ${Math.round(a.spread)} (of ${MAX_VELOCITY})`];
-  if (a.firstThirdMean !== null && a.lastThirdMean !== null && a.change !== null) {
+  const signedPct = (v: number): string => {
+    const r = Math.round(v);
+    return `${r >= 0 ? '+' : '−'}${Math.abs(r)}%`;
+  };
+  const avg = (g: GroupIntensity): string => `${Math.round(g.mean)} ± ${Math.round(g.spread)}`;
+  const trend = (g: GroupIntensity): string =>
+    g.trend ? `${signedPct(g.trend.firstThirdPct)} → ${signedPct(g.trend.lastThirdPct)}` : 'too few hits';
+  const details: string[] = [];
+  const steady = `steady within ±${Math.round(a.thresholdPct)}%`;
+  if (a.accents && a.others) {
+    const contrast = (a.accents.mean / a.others.mean - 1) * 100;
     details.push(
-      `First third avg ${Math.round(a.firstThirdMean)} → last third avg ${Math.round(a.lastThirdMean)} ` +
-        `(change ${signed(a.change)}; steady within ±${Math.round(a.threshold)})`,
+      `Accents avg ${avg(a.accents)} · other notes avg ${avg(a.others)} (of ${MAX_VELOCITY}) · ` +
+        `accents ${Math.abs(Math.round(contrast))}% ${contrast >= 0 ? 'louder' : 'softer'}`,
+      `First third → last third: accents ${trend(a.accents)}, other notes ${trend(a.others)} (${steady})`,
     );
+  } else {
+    const only = (a.accents ?? a.others) as GroupIntensity;
+    details.push(`${a.accents ? 'Accents avg' : 'Average'} ${avg(only)} (of ${MAX_VELOCITY})`);
+    if (only.trend) details.push(`First third → last third: ${trend(only)} vs your average (${steady})`);
   }
-  details.push(`${a.hits} hit${a.hits === 1 ? '' : 's'}`);
+  details.push(`${a.hits} hit${a.hits === 1 ? '' : 's'}${a.accents ? `, ${a.accents.hits} accented` : ''}`);
   return details.join(' · ');
 }
 
@@ -204,10 +218,14 @@ function intensitySection(trace: SessionTrace, a: IntensityAnalysis, dropout: Dr
       'p',
       { class: `intensity-verdict ${a.verdict}` },
       el('strong', {}, headline),
-      ` — ${INTENSITY_VERDICT_LABEL[a.verdict]}`,
+      ` — ${a.verdictGroup && a.verdict !== 'steady' ? (a.verdictGroup === 'accents' ? 'accents ' : 'other notes ') : ''}` +
+        INTENSITY_VERDICT_LABEL[a.verdict],
     ),
     el('p', { class: 'drift-details' }, intensityDetails(a)),
-    intensityChart(trace, a.meanVelocity, dropout),
+    ...(a.accents && a.others
+      ? [el('p', { class: 'drift-details' }, 'Accents and other notes are each measured against their own average.')]
+      : []),
+    intensityChart(trace, a, dropout),
   ];
 }
 
