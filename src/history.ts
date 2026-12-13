@@ -2,9 +2,11 @@ import type { AppliedOffset } from './calibration';
 import type { ExtraVoice, SessionConfig, Summary } from './engine';
 import { INPUT_KINDS, type InputKind } from './input';
 import {
+  DRUMS,
   MAX_VELOCITY,
-  analyzeIntensity,
+  analyzeKitIntensity,
   traceFromSummary,
+  type Drum,
   type NotePos,
   type SessionTrace,
   type TraceResult,
@@ -87,8 +89,12 @@ export interface HistoryEntry {
   dropMeasure?: number;
   /** Measure (0-based) from which the click came back after the drop-out; absent when it didn't. */
   returnMeasure?: number;
-  /** Intensity evenness (0–100) of a MIDI session with enough hits; absent otherwise. */
-  evennessPct?: number;
+  /**
+   * Intensity evenness (0–100) per drum, for each drum of a MIDI session with enough hits;
+   * absent when none had. Sessions saved before the hi-hat and kick lines had one score
+   * (`evennessPct`), which is read as the snare's.
+   */
+  evenness?: Partial<Record<Drum, number>>;
   /** Per-hit data; absent on old entries and stripped beyond the newest MAX_TRACED_HISTORY. */
   trace?: StoredTrace;
   /** Set when the session was a step of a lesson plan. */
@@ -162,7 +168,12 @@ export function makeHistoryEntry(
   extras: Pick<HistoryEntry, 'lengthLabel' | 'dropMeasure' | 'returnMeasure' | 'plan'> = {},
 ): HistoryEntry {
   const trace = traceFromSummary(summary, config);
-  const evenness = analyzeIntensity(trace)?.evennessPct ?? null;
+  const intensity = analyzeKitIntensity(trace);
+  const evenness: Partial<Record<Drum, number>> = {};
+  for (const drum of DRUMS) {
+    const value = intensity[drum]?.evennessPct;
+    if (value != null) evenness[drum] = Math.round(value * 10) / 10;
+  }
   return {
     id: crypto.randomUUID(),
     date: date.toISOString(),
@@ -185,7 +196,7 @@ export function makeHistoryEntry(
     offsetMs: applied.offsetMs,
     ...(config.lengthMeasures === undefined ? {} : { lengthMeasures: config.lengthMeasures }),
     ...extras,
-    ...(evenness === null ? {} : { evennessPct: Math.round(evenness * 10) / 10 }),
+    ...(Object.keys(evenness).length === 0 ? {} : { evenness }),
     trace: encodeTrace(trace),
   };
 }
@@ -386,10 +397,16 @@ export function parseHistory(raw: string | null): HistoryEntry[] {
       return rest;
     })
     .map((e) => {
-      const ev = e.evennessPct;
-      if (ev === undefined || (typeof ev === 'number' && ev >= 0 && ev <= 100)) return e;
-      const { evennessPct: _evenness, ...rest } = e;
-      return rest;
+      // Older sessions stored one score, the snare line's; anything malformed is dropped.
+      const { evennessPct: legacy, evenness: raw, ...rest } = e as HistoryEntry & { evennessPct?: unknown };
+      const isPct = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 100;
+      const evenness: Partial<Record<Drum, number>> = {};
+      if (typeof raw === 'object' && raw !== null) {
+        for (const drum of DRUMS) if (isPct((raw as Record<string, unknown>)[drum])) evenness[drum] = raw[drum] as number;
+      } else if (isPct(legacy)) {
+        evenness.snare = legacy;
+      }
+      return Object.keys(evenness).length === 0 ? rest : { ...rest, evenness };
     })
     .map((e) => {
       const { lengthMeasures: length, lengthLabel: label, dropMeasure: drop, returnMeasure: back, ...rest } = e;

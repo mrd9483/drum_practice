@@ -4,7 +4,6 @@ import {
   canAppend,
   entryFor,
   fitEntries,
-  fromSteps,
   paddingFor,
   PRESETS,
   presetEntries,
@@ -14,7 +13,7 @@ import {
   type DurationId,
   type NoteEntry,
 } from '../notation/pattern';
-import { StaffView, type Head, type StaffItem } from '../notation/staff';
+import { StaffView, handsItemAt, lineStaffItems, mergedHandsItems, type HandsGrid, type StaffItem } from '../notation/staff';
 import { loadLine, loadPattern, saveLine, savePattern } from '../storage';
 import { el } from './dom';
 
@@ -323,17 +322,9 @@ export class ConfigForm {
     this.emit();
   }
 
-  /**
-   * Staff items of one line as entered (padding rests in grey), each note sounding `head`;
-   * accents only on the snare.
-   */
-  private lineItems(voice: Voice, head: Head): StaffItem[] {
-    const shown = this.shownEntries(voice);
-    return [...shown, ...paddingFor(shown, this.patternBeats)].map((entry, i) => ({
-      entry: voice === 'snare' || !entry.accent ? entry : { ...entry, accent: undefined },
-      heads: entry.rest ? [] : [head],
-      padded: i >= shown.length,
-    }));
+  /** Staff items of one line as entered (see lineStaffItems). */
+  private lineItems(voice: Voice): StaffItem[] {
+    return lineStaffItems(this.shownEntries(voice), this.patternBeats, voice);
   }
 
   /**
@@ -342,18 +333,9 @@ export class ConfigForm {
    * the editor (`editing` = the line being edited), laid out on equal slots that also cover
    * every item of that line, rests included, so a note turned into a rest stays clickable.
    */
-  private handsItems(
-    grid: { subdivision: number; steps: boolean[]; accents: boolean[]; hihatSteps: boolean[] },
-    editing: Voice | null = null,
-  ): StaffItem[] {
-    const { subdivision, steps, accents, hihatSteps } = grid;
+  private handsItems(grid: HandsGrid, editing: Voice | null = null): StaffItem[] {
+    const { subdivision, steps, hihatSteps } = grid;
     const unit = TICKS_PER_BEAT / subdivision;
-    const at = (tick: number, entry: NoteEntry): StaffItem => {
-      const step = tick / unit;
-      if (!Number.isInteger(step) || !(steps[step] || hihatSteps[step])) return { entry: { ...entry, rest: true }, heads: [], padded: false };
-      const heads: Head[] = [...(hihatSteps[step] ? (['hihat'] as const) : []), ...(steps[step] ? (['snare'] as const) : [])];
-      return { entry: accents[step] ? { ...entry, rest: false, accent: true } : { ...entry, rest: false }, heads, padded: false };
-    };
     if (editing === 'snare' || editing === 'hihat') {
       const shown = this.shownEntries(editing);
       const ticks: number[] = [];
@@ -366,22 +348,14 @@ export class ConfigForm {
       const slotSub = STEP_SUBDIVISIONS.find((s) => ticks.every((t) => t % (TICKS_PER_BEAT / s) === 0));
       // Equal slots need a single note value. A measure mixing triplets and 16ths can't have
       // them, so the edited line is drawn alone, as typed, keeping every item clickable.
-      if (slotSub === undefined || slotSub > 6) return this.lineItems(editing, editing);
+      if (slotSub === undefined || slotSub > 6) return this.lineItems(editing);
       const slot = TICKS_PER_BEAT / slotSub;
       const tuplet = slotSub === 3 || slotSub === 6;
       return Array.from({ length: (this.patternBeats * TICKS_PER_BEAT) / slot }, (_, i) =>
-        at(i * slot, tuplet ? { ticks: slot, rest: true, tuplet: true } : { ticks: slot, rest: true }),
+        handsItemAt(grid, i * slot, tuplet ? { ticks: slot, rest: true, tuplet: true } : { ticks: slot, rest: true }),
       );
     }
-    let pos = 0;
-    return fromSteps(
-      steps.map((on, i) => on || hihatSteps[i]),
-      subdivision,
-    ).map((e) => {
-      const item = at(pos, e);
-      pos += e.ticks;
-      return item;
-    });
+    return mergedHandsItems(grid);
   }
 
   /** Re-renders the staves and palette and re-derives the engine steps from every line. */
@@ -401,12 +375,12 @@ export class ConfigForm {
     else delete this.config.kickSteps;
 
     // A line shows while it has notes; the editor also shows the line being edited.
-    const kick = this.lineItems('kick', 'kick');
-    const previewHands = hasHihat ? this.handsItems(grid) : this.lineItems('snare', 'snare');
+    const kick = this.lineItems('kick');
+    const previewHands = hasHihat ? this.handsItems(grid) : this.lineItems('snare');
     // Editing the hi-hat line shows the merged voice even before it has notes; editing the
     // snare without a hi-hat line shows the snare as typed.
     const editHands =
-      hasHihat || this.voice === 'hihat' ? this.handsItems(grid, this.voice) : this.lineItems('snare', 'snare');
+      hasHihat || this.voice === 'hihat' ? this.handsItems(grid, this.voice) : this.lineItems('snare');
     this.staff.render(editHands, hasKick || this.voice === 'kick' ? kick : null, beats, this.voice === 'kick' ? 'down' : 'up');
     this.previewStaff.render(previewHands, hasKick ? kick : null, beats);
     for (const [voice, btn] of this.voiceButtons) btn.setAttribute('aria-pressed', String(voice === this.voice));

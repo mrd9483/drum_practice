@@ -13,7 +13,7 @@ import {
   Voice,
 } from 'vexflow/bravura';
 import { el } from '../ui/dom';
-import { glyphOf, type NoteEntry } from './pattern';
+import { TICKS_PER_BEAT, fromSteps, glyphOf, paddingFor, type NoteEntry } from './pattern';
 
 const HEIGHT = 150;
 
@@ -27,6 +27,48 @@ export interface StaffItem {
   entry: NoteEntry;
   heads: Head[];
   padded: boolean;
+}
+
+/**
+ * Staff items of one line as entered, completed with padding rests (drawn grey), each note
+ * sounding `head`; accents only on the snare.
+ */
+export function lineStaffItems(entries: readonly NoteEntry[], beats: number, head: Head): StaffItem[] {
+  return [...entries, ...paddingFor(entries, beats)].map((entry, i) => ({
+    entry: head === 'snare' || !entry.accent ? entry : { ...entry, accent: undefined },
+    heads: entry.rest ? [] : [head],
+    padded: i >= entries.length,
+  }));
+}
+
+/** Step grids of the hands lines (see toKitSteps). */
+export interface HandsGrid {
+  subdivision: number;
+  steps: readonly boolean[];
+  accents: readonly boolean[];
+  hihatSteps: readonly boolean[];
+}
+
+/** The hands item at `tick` with `entry`'s value: hi-hat and/or snare heads (snare accent kept), else a rest. */
+export function handsItemAt(grid: HandsGrid, tick: number, entry: NoteEntry): StaffItem {
+  const step = tick / (TICKS_PER_BEAT / grid.subdivision);
+  const { steps, accents, hihatSteps } = grid;
+  if (!Number.isInteger(step) || !(steps[step] || hihatSteps[step])) return { entry: { ...entry, rest: true }, heads: [], padded: false };
+  const heads: Head[] = [...(hihatSteps[step] ? (['hihat'] as const) : []), ...(steps[step] ? (['snare'] as const) : [])];
+  return { entry: accents[step] ? { ...entry, rest: false, accent: true } : { ...entry, rest: false }, heads, padded: false };
+}
+
+/** Hi-hat and snare as one stems-up voice, as drum music writes them, re-notated from the onsets of either line. */
+export function mergedHandsItems(grid: HandsGrid): StaffItem[] {
+  let pos = 0;
+  return fromSteps(
+    grid.steps.map((on, i) => on || grid.hihatSteps[i]),
+    grid.subdivision,
+  ).map((e) => {
+    const item = handsItemAt(grid, pos, e);
+    pos += e.ticks;
+    return item;
+  });
 }
 
 /** Which drawn voice clicks are resolved against: hands (stems up) or feet (kick, stems down). */

@@ -1,3 +1,4 @@
+import { DRUMS, type Drum } from './analysis';
 import type { HistoryEntry } from './history';
 
 /**
@@ -44,8 +45,8 @@ export interface GroupBests {
   perfectPct: Best;
   /** Lowest mean |deviation|. */
   meanDeviationMs: Best;
-  /** Highest evenness; null when no counted session had MIDI intensity. */
-  evennessPct: Best | null;
+  /** Highest evenness per drum; a drum is absent when no counted session scored it. */
+  evenness: Partial<Record<Drum, Best>>;
   lastPlayed: string;
 }
 
@@ -72,8 +73,14 @@ export function personalBests(entries: readonly HistoryEntry[]): GroupBests[] {
       sessions: (g?.sessions ?? 0) + 1,
       perfectPct: pick(g?.perfectPct ?? null, e.percent.perfect, e.date, higher),
       meanDeviationMs: pick(g?.meanDeviationMs ?? null, e.meanAbsDeviationMs, e.date, lower),
-      evennessPct:
-        e.evennessPct === undefined ? (g?.evennessPct ?? null) : pick(g?.evennessPct ?? null, e.evennessPct, e.date, higher),
+      evenness: Object.fromEntries(
+        DRUMS.flatMap((drum) => {
+          const now = e.evenness?.[drum];
+          const best = g?.evenness[drum] ?? null;
+          if (now === undefined) return best ? [[drum, best]] : [];
+          return [[drum, pick(best, now, e.date, higher)]];
+        }),
+      ) as Partial<Record<Drum, Best>>,
       lastPlayed: g && g.lastPlayed > e.date ? g.lastPlayed : e.date,
     });
   }

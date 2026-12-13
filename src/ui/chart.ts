@@ -1,10 +1,14 @@
 import {
+  DRUM_NAME,
+  DRUMS,
   MAX_VELOCITY,
   ROLLING_WINDOW,
+  drumOf,
   intensityPoints,
   position,
   rollingAverage,
   scoredHits,
+  type Drum,
   type Dropout,
   type IntensityAnalysis,
   type MeasureMean,
@@ -61,6 +65,16 @@ function xScale(trace: SessionTrace): XScale {
 }
 
 const voiceNote = (p: { voice?: string }): string => (p.voice === 'kick' ? ' (kick)' : p.voice === 'hihat' ? ' (hi-hat)' : '');
+
+/** Marker of a hit at (cx, cy) in its drum's shape: hi-hat diamond, snare circle, kick square. */
+function drumMark(drum: Drum, cx: number, cy: number, attrs: Record<string, string | number>, tip: SVGTitleElement): SVGElement {
+  if (drum === 'kick') return svg('rect', { ...attrs, x: cx - 4, y: cy - 4, width: 8, height: 8 }, tip);
+  if (drum === 'hihat') return svg('path', { ...attrs, d: `M${cx} ${cy - 5}L${cx + 5} ${cy}L${cx} ${cy + 5}L${cx - 5} ${cy}Z` }, tip);
+  return svg('circle', { ...attrs, cx, cy, r: 4 }, tip);
+}
+
+/** Legend swatch class of each drum's marker shape. */
+const DRUM_SHAPE: Record<Drum, string> = { hihat: 'hihat-diamond', snare: 'snare-circle', kick: 'kick-square' };
 
 function hitLabel(h: TraceHit): string {
   const where = `Measure ${h.measure + 1}, step ${h.step + 1}${voiceNote(h)}`;
@@ -149,21 +163,21 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
     const cx = x(position(miss, steps));
     const cy = y(0);
     root.append(
-      svg('path', { class: 'miss', d: `M${cx - 4} ${cy - 4}L${cx + 4} ${cy + 4}M${cx - 4} ${cy + 4}L${cx + 4} ${cy - 4}` },
+      svg('path', { class: `miss ${drumOf(miss)}`, d: `M${cx - 4} ${cy - 4}L${cx + 4} ${cy + 4}M${cx - 4} ${cy + 4}L${cx + 4} ${cy - 4}` },
         title(`Measure ${miss.measure + 1}, step ${miss.step + 1}${voiceNote(miss)}: missed`)),
     );
   }
 
-  // Rolling average of scored hits: hands and kick apart (a kick offset would otherwise saw-tooth it).
-  const hasKick = scored.some((h) => h.voice === 'kick');
-  for (const kick of hasKick ? [false, true] : [false]) {
-    const line = scored.filter((h) => (h.voice === 'kick') === kick);
+  // Rolling average of scored hits, one line per drum (one drum's offset would otherwise saw-tooth another's).
+  const drums = (['hihat', 'snare', 'kick'] as const).filter((d) => scored.some((h) => drumOf(h) === d));
+  for (const drum of drums) {
+    const line = scored.filter((h) => drumOf(h) === drum);
     if (line.length < 2) continue;
     const avg = rollingAverage(line.map((h) => h.deviationMs));
     const points = line.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(clampMs(avg[i])).toFixed(1)}`);
-    const name = hasKick ? (kick ? 'Kick rolling average' : 'Hands rolling average') : 'Rolling average';
+    const name = drums.length > 1 ? `${DRUM_NAME[drum]} rolling average` : 'Rolling average';
     root.append(
-      svg('polyline', { class: kick ? 'rolling kick' : 'rolling', points: points.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)),
+      svg('polyline', { class: `rolling ${drum}`, points: points.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)),
     );
   }
 
@@ -178,18 +192,11 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
       const edge = y(clampMs(h.deviationMs));
       const dir = h.deviationMs > 0 ? -1 : 1;
       root.append(
-        svg('path', { class: `dot clamped ${cls}`, d: `M${cx} ${edge}L${cx - 5} ${edge - dir * 8}L${cx + 5} ${edge - dir * 8}Z` },
+        svg('path', { class: `dot clamped ${cls} ${drumOf(h)}`, d: `M${cx} ${edge}L${cx - 5} ${edge - dir * 8}L${cx + 5} ${edge - dir * 8}Z` },
           title(`${hitLabel(h)} — off the chart`)),
       );
     } else {
-      const cy = y(h.deviationMs);
-      root.append(
-        h.voice === 'kick'
-          ? svg('rect', { class: `dot kick ${cls}`, x: cx - 4, y: cy - 4, width: 8, height: 8 }, title(hitLabel(h)))
-          : h.voice === 'hihat'
-            ? svg('path', { class: `dot hihat ${cls}`, d: `M${cx} ${cy - 5}L${cx + 5} ${cy}L${cx} ${cy + 5}L${cx - 5} ${cy}Z` }, title(hitLabel(h)))
-            : svg('circle', { class: `dot ${cls}`, cx, cy, r: 4 }, title(hitLabel(h))),
-      );
+      root.append(drumMark(drumOf(h), cx, y(h.deviationMs), { class: `dot ${drumOf(h)} ${cls}` }, title(hitLabel(h))));
     }
   }
   return el('div', { class: 'chart-wrap' }, root);
@@ -199,17 +206,24 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
 const EVEN_BAND_PCT = 10;
 
 /**
- * Intensity of each hit as % above/below its group's average (the middle line; accents and
- * other notes each have their own), with a rolling average and an "even" band; aligned with
- * the deviation chart. Accented hits are triangles. Drop-out points are marked like there.
+ * Intensity of each hit as % above/below its own drum's average (the middle line; snare
+ * accents and other notes each have their own), with a rolling average per drum and an
+ * "even" band; aligned with the deviation chart. Marks have their drum's shape; accented snare
+ * hits are triangles. Drop-out points are marked like there. Has its own clickable legend.
  */
-export function intensityChart(trace: SessionTrace, analysis: IntensityAnalysis, dropout: Dropout | null): HTMLElement {
+export function intensityChart(
+  trace: SessionTrace,
+  analyses: Partial<Record<Drum, IntensityAnalysis>>,
+  dropout: Dropout | null,
+): HTMLElement {
   const H = 200;
   const TOP = 16;
   const BOTTOM = 26;
   const { x, first, last } = xScale(trace);
   const steps = trace.stepsPerMeasure;
-  const points = intensityPoints(trace);
+  const drums = DRUMS.filter((d) => analyses[d]);
+  const byDrum = drums.map((drum) => ({ drum, points: intensityPoints(trace, drum) }));
+  const points = byDrum.flatMap((d) => d.points);
   const maxAbs = Math.max(0, ...points.map((p) => Math.abs(p.levelPct)));
   const range = Math.min(100, Math.max(25, 1.2 * maxAbs));
   const y = (p: number): number => TOP + ((range - Math.max(-range, Math.min(range, p))) / (2 * range)) * (H - TOP - BOTTOM);
@@ -226,10 +240,13 @@ export function intensityChart(trace: SessionTrace, analysis: IntensityAnalysis,
     svg('rect', { class: 'tol-band', x: LEFT, y: y(band), width: plotRight - LEFT, height: y(-band) - y(band) },
       title(`Even zone: within ±${EVEN_BAND_PCT}% of your average`)),
   );
-  const { accents, others } = analysis;
-  const averages = [accents && `accents ${Math.round(accents.mean)}`, others && `${accents ? 'other notes ' : ''}${Math.round(others.mean)}`]
-    .filter(Boolean)
-    .join(', ');
+  const averages = drums
+    .map((drum) => {
+      const { accents, others } = analyses[drum] as IntensityAnalysis;
+      const parts = [accents && `accents ${Math.round(accents.mean)}`, others && `${accents ? 'other notes ' : ''}${Math.round(others.mean)}`];
+      return `${drums.length > 1 ? `${DRUM_NAME[drum].toLowerCase()} ` : ''}${parts.filter(Boolean).join(', ')}`;
+    })
+    .join('; ');
   const step = tickStep(range, 2);
   for (let p = -Math.floor(range / step) * step; p <= range; p += step) {
     root.append(
@@ -259,35 +276,59 @@ export function intensityChart(trace: SessionTrace, analysis: IntensityAnalysis,
     }
   }
 
-  if (points.length > 1) {
-    const avg = rollingAverage(points.map((p) => p.levelPct));
-    const line = points.map((p, i) => `${x(position(p.hit, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
-    root.append(svg('polyline', { class: 'rolling', points: line.join(' ') }, title(`Rolling average (${ROLLING_WINDOW} hits)`)));
+  const kit = drums.length > 1;
+  for (const { drum, points: line } of byDrum) {
+    if (line.length < 2) continue;
+    const avg = rollingAverage(line.map((p) => p.levelPct));
+    const coords = line.map((p, i) => `${x(position(p.hit, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
+    const name = kit ? `${DRUM_NAME[drum]} rolling average` : 'Rolling average';
+    root.append(svg('polyline', { class: `rolling ${drum}`, points: coords.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)));
   }
-  for (const { hit: h, accent, levelPct: p } of points) {
-    const cx = x(position(h, steps));
-    const cy = y(p);
-    const cls = `dot ${h.result === 'anchor' ? 'perfect anchor' : h.result}`;
-    const rounded = Math.round(p);
-    const tip = title(
-      `Measure ${h.measure + 1}, step ${h.step + 1}${accent ? ' (accent)' : ''}: intensity ${h.velocity} ` +
-        `(${rounded >= 0 ? '+' : '−'}${Math.abs(rounded)}% vs ${accent ? 'accent ' : ''}average)`,
-    );
-    root.append(
-      accent
-        ? svg('path', { class: cls, d: `M${cx} ${cy - 5}L${cx + 5} ${cy + 4}L${cx - 5} ${cy + 4}Z` }, tip)
-        : svg('circle', { class: cls, cx, cy, r: 3.5 }, tip),
-    );
+  for (const { drum, points: line } of byDrum) {
+    for (const { hit: h, accent, levelPct: p } of line) {
+      const cx = x(position(h, steps));
+      const cy = y(p);
+      const cls = `dot ${drum} ${h.result === 'anchor' ? 'perfect anchor' : h.result}`;
+      const rounded = Math.round(p);
+      const tip = title(
+        `Measure ${h.measure + 1}, step ${h.step + 1}${voiceNote(h)}${accent ? ' (accent)' : ''}: intensity ${h.velocity} ` +
+          `(${rounded >= 0 ? '+' : '−'}${Math.abs(rounded)}% vs ${accent ? 'accent ' : kit ? `${DRUM_NAME[drum].toLowerCase()} ` : ''}average)`,
+      );
+      root.append(
+        accent
+          ? svg('path', { class: `${cls} accent`, d: `M${cx} ${cy - 5}L${cx + 5} ${cy + 4}L${cx - 5} ${cy + 4}Z` }, tip)
+          : drumMark(drum, cx, cy, { class: cls }, tip),
+      );
+    }
   }
-  if (!accents || !others) return el('div', { class: 'chart-wrap' }, root);
-  const item = (cls: string, label: string): HTMLElement =>
-    el('span', { class: 'legend-item' }, el('span', { class: `swatch ${cls}` }), label);
-  return el(
-    'div',
-    { class: 'chart-wrap' },
-    root,
-    el('div', { class: 'chart-legend' }, item('accent-tri', 'Accent'), item('other-dot', 'Other note'), item('band', `Within ±${EVEN_BAND_PCT}% of the average`)),
+  // The legend toggles `hide-i-…` classes on this wrapper (the timing chart's legend uses its own keys).
+  const wrap = el('div', { class: 'chart-wrap intensity' }, root);
+  const accents = analyses.snare?.accents && analyses.snare.others;
+  wrap.append(
+    toggleLegend(wrap, [
+      ...(kit || accents
+        ? [
+            {
+              label: 'Drums',
+              series: [
+                ...(kit ? drums.map((d) => ({ key: `i-${d}`, swatch: DRUM_SHAPE[d], label: DRUM_NAME[d] })) : []),
+                ...(accents ? [{ key: 'i-accent', swatch: 'accent-tri', label: 'Snare accent' }] : []),
+              ],
+            },
+          ]
+        : []),
+      {
+        label: 'Lines',
+        series: [
+          ...(kit
+            ? drums.map((d) => ({ key: `i-${d}-avg`, swatch: `rolling ${d}`, label: `${DRUM_NAME[d]} avg` }))
+            : [{ key: 'i-avg', swatch: 'rolling', label: `Rolling avg (${ROLLING_WINDOW} hits)` }]),
+          { key: 'i-band', swatch: 'band', label: `Within ±${EVEN_BAND_PCT}% of the average` },
+        ],
+      },
+    ]),
   );
+  return wrap;
 }
 
 /** Bars of mean deviation per measure, aligned under the deviation chart. */
@@ -322,26 +363,85 @@ export function measureStrip(trace: SessionTrace, perMeasure: readonly MeasureMe
   return el('div', { class: 'chart-wrap' }, root);
 }
 
-/** `lines`: the optional lines the session had (hi-hat drawn as diamonds, kick as squares). */
-export function chartLegend(lines: { hihat: boolean; kick: boolean } = { hihat: false, kick: false }): HTMLElement {
-  const { kick, hihat } = lines;
-  const item = (cls: string, label: string): HTMLElement =>
-    el('span', { class: 'legend-item' }, el('span', { class: `swatch ${cls}` }), label);
-  return el(
-    'div',
-    { class: 'chart-legend' },
-    item('perfect', 'Perfect'),
-    item('early', 'Too fast'),
-    item('late', 'Too slow'),
-    item('extra', 'Extra'),
-    item('miss', 'Missed'),
-    ...(kick
-      ? [item('rolling', `Hands avg (${ROLLING_WINDOW} hits)`), item('rolling kick', `Kick avg (${ROLLING_WINDOW} hits)`)]
-      : [item('rolling', `Rolling avg (${ROLLING_WINDOW} hits)`)]),
-    item('band', 'Perfect zone'),
-    ...(hihat ? [item('hihat-diamond', 'Hi-hat (diamond)')] : []),
-    ...(kick ? [item('kick-square', 'Kick (square)')] : []),
+/** One legend entry: `key` names the `hide-<key>` class it toggles on the legend's scope (see style.css). */
+interface Series {
+  key: string;
+  swatch: string;
+  label: string;
+}
+
+/** A labelled row of legend entries (the label is left out for a single unlabelled group). */
+interface SeriesGroup {
+  label?: string;
+  series: readonly Series[];
+}
+
+/**
+ * A legend whose entries are buttons: clicking one shows or hides that series by toggling
+ * `hide-<key>` on `scope` (the element holding the chart). Keys in `hidden` start hidden.
+ */
+function toggleLegend(scope: HTMLElement, groups: readonly SeriesGroup[], hidden: readonly string[] = []): HTMLElement {
+  const legend = el('div', { class: 'chart-legend grouped', role: 'group', 'aria-label': 'Show or hide on the chart' });
+  for (const group of groups) {
+    const row = el('div', { class: 'legend-group' }, ...(group.label ? [el('span', { class: 'legend-label' }, group.label)] : []));
+    legend.append(row);
+    for (const s of group.series) legendButton(scope, row, s, hidden);
+  }
+  return legend;
+}
+
+/** Appends the toggle button for `s` to `row`, applying its starting state to `scope`. */
+function legendButton(scope: HTMLElement, row: HTMLElement, s: Series, hidden: readonly string[]): void {
+  const shown = !hidden.includes(s.key);
+  const button = el(
+    'button',
+    { type: 'button', class: 'legend-item', 'aria-pressed': String(shown), title: 'Show or hide' },
+    el('span', { class: `swatch ${s.swatch}` }),
+    s.label,
   );
+  scope.classList.toggle(`hide-${s.key}`, !shown);
+  button.addEventListener('click', () => {
+    const show = button.getAttribute('aria-pressed') !== 'true';
+    button.setAttribute('aria-pressed', String(show));
+    scope.classList.toggle(`hide-${s.key}`, !show);
+  });
+  row.append(button);
+}
+
+/** Series hidden until clicked, so the chart starts simple. */
+const HIDDEN_BY_DEFAULT: readonly string[] = ['extra'];
+
+/**
+ * Clickable legend for the deviation chart inside `scope`, in three rows: timing (the colour
+ * of every mark, whatever the drum), drums (the shape of each drum's marks) and lines (one
+ * rolling average per drum, the perfect zone). `drums`: the drums the session had, in kit
+ * order; with a single drum the Drums row is left out. Extra hits start hidden.
+ */
+export function chartLegend(scope: HTMLElement, drums: readonly Drum[]): HTMLElement {
+  const kit = drums.length > 1;
+  const groups: SeriesGroup[] = [
+    {
+      label: 'Timing',
+      series: [
+        { key: 'perfect', swatch: 'chip perfect', label: 'Perfect' },
+        { key: 'early', swatch: 'chip early', label: 'Too fast' },
+        { key: 'late', swatch: 'chip late', label: 'Too slow' },
+        { key: 'extra', swatch: 'extra', label: 'Extra' },
+        { key: 'miss', swatch: 'miss', label: 'Missed' },
+      ],
+    },
+    ...(kit ? [{ label: 'Drums', series: drums.map((d) => ({ key: d, swatch: DRUM_SHAPE[d], label: DRUM_NAME[d] })) }] : []),
+    {
+      label: 'Lines',
+      series: [
+        ...(kit
+          ? drums.map((d) => ({ key: `${d}-avg`, swatch: `rolling ${d}`, label: `${DRUM_NAME[d]} avg` }))
+          : [{ key: 'avg', swatch: 'rolling', label: `Rolling avg (${ROLLING_WINDOW} hits)` }]),
+        { key: 'band', swatch: 'band', label: 'Perfect zone' },
+      ],
+    },
+  ];
+  return toggleLegend(scope, groups, HIDDEN_BY_DEFAULT);
 }
 
 /** Perfect % (left axis) and mean |deviation| (right axis) per session, oldest → newest. */
@@ -391,13 +491,17 @@ export function progressChart(newestFirst: readonly HistoryEntry[]): HTMLElement
   line('dev', (e) => yDev(e.meanAbsDeviationMs), (e) => `mean |dev| ${e.meanAbsDeviationMs.toFixed(1)} ms`);
   line('perfect', (e) => yPct(e.percent.perfect), (e) => `${e.percent.perfect.toFixed(1)}% perfect`);
 
-  return el(
-    'div',
-    { class: 'progress' },
-    el('div', { class: 'chart-legend' },
-      el('span', { class: 'legend-item' }, el('span', { class: 'swatch line-perfect' }), 'Perfect % (left)'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'swatch line-dev' }), 'Mean |deviation| (right)'),
-    ),
+  const wrap = el('div', { class: 'progress' });
+  wrap.append(
+    toggleLegend(wrap, [
+      {
+        series: [
+          { key: 'pct', swatch: 'line-perfect', label: 'Perfect % (left)' },
+          { key: 'dev', swatch: 'line-dev', label: 'Mean |deviation| (right)' },
+        ],
+      },
+    ]),
     el('div', { class: 'chart-wrap' }, root),
   );
+  return wrap;
 }

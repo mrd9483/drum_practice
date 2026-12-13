@@ -1,10 +1,38 @@
+import { DRUM_NAME, DRUMS, type Drum } from '../analysis';
 import { formatPercent } from '../format';
+import { describePattern } from '../notation/describe';
 import type { Best, GroupBests, LadderAttempt, LadderRow } from '../progress';
 import { el } from './dom';
 
-/** A pattern table cell with each drum's line ("… | hi-hat … | kick …") on its own row. */
+/**
+ * An evenness table cell, one row per drum ("Hi-hat 85.0%"); just the value when the snare
+ * is the only drum scored, "—" when none was. Bests show when each was set on hover.
+ */
+export function evennessCell(values: Partial<Record<Drum, number | Best>>): HTMLTableCellElement {
+  const drums = DRUMS.filter((d) => values[d] !== undefined);
+  const cell = el('td', { class: 'num evenness', title: 'Hit intensity evenness per drum (MIDI sessions only)' });
+  if (drums.length === 0) {
+    cell.append('—');
+    return cell;
+  }
+  for (const drum of drums) {
+    const v = values[drum] as number | Best;
+    const value = typeof v === 'number' ? v : v.value;
+    const label = drums.length === 1 && drum === 'snare' ? '' : `${DRUM_NAME[drum]} `;
+    cell.append(
+      el(
+        'span',
+        { class: 'pattern-part', ...(typeof v === 'number' ? {} : { title: `Set ${when(v.date)}` }) },
+        `${label}${formatPercent(value)}`,
+      ),
+    );
+  }
+  return cell;
+}
+
+/** A pattern table cell in plain words, each drum on its own row ("Hi-hat 8ths", "Snare 2, 4"). */
 export function patternCell(pattern: string, attrs: Record<string, string> = {}): HTMLTableCellElement {
-  return el('td', { ...attrs, class: 'pattern' }, ...pattern.split(' | ').map((part) => el('span', { class: 'pattern-part' }, part)));
+  return el('td', { ...attrs, class: 'pattern' }, ...describePattern(pattern).map((line) => el('span', { class: 'pattern-part' }, line)));
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -30,7 +58,7 @@ export function renderBests(rows: readonly GroupBests[], onSelect: (groupKey: st
       el('td', { class: 'num' }, String(r.sessions)),
       bestCell(r.perfectPct, formatPercent),
       bestCell(r.meanDeviationMs, (v) => `${v.toFixed(1)} ms`),
-      bestCell(r.evennessPct, formatPercent),
+      evennessCell(r.evenness),
     );
     const select = (): void => onSelect(r.key);
     row.addEventListener('click', select);

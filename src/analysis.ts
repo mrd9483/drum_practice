@@ -155,6 +155,14 @@ export function analyzeDrift(trace: SessionTrace): DriftAnalysis {
 /** Top of the MIDI velocity range. */
 export const MAX_VELOCITY = 127;
 
+/** A drum of the kit: the line a hit or note is on. */
+export type Drum = 'hihat' | 'snare' | 'kick';
+/** Kit order, top of the staff to bottom. */
+export const DRUMS: readonly Drum[] = ['hihat', 'snare', 'kick'];
+export const DRUM_NAME: Record<Drum, string> = { hihat: 'Hi-hat', snare: 'Snare', kick: 'Kick' };
+/** The drum of a hit or note: its voice tag, or the snare when untagged. */
+export const drumOf = (p: { voice?: ExtraVoice }): Drum => p.voice ?? 'snare';
+
 export type IntensityVerdict = 'steady' | 'fading' | 'building' | 'insufficient';
 
 export const INTENSITY_VERDICT_LABEL: Record<IntensityVerdict, string> = {
@@ -259,25 +267,27 @@ export interface IntensityPoint {
 }
 
 /**
- * Hands hits carrying an intensity, extras excluded, ordered by musical position, with their
- * relative levels. Snare line only: hi-hat and kick levels aren't comparable with the snare's.
+ * One drum's hits carrying an intensity, extras excluded, ordered by musical position, with
+ * their relative levels. Each drum is measured on its own: a pedal or a hi-hat naturally sits
+ * at a different level from the snare. Accents are the snare line's.
  */
-export function intensityPoints(trace: SessionTrace): IntensityPoint[] {
+export function intensityPoints(trace: SessionTrace, drum: Drum = 'snare'): IntensityPoint[] {
   const s = trace.stepsPerMeasure;
   const hits = trace.hits
-    .filter((h) => h.velocity !== undefined && h.result !== 'extra' && h.voice === undefined)
+    .filter((h) => h.velocity !== undefined && h.result !== 'extra' && drumOf(h) === drum)
     .sort((a, b) => position(a, s) - position(b, s));
-  const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: trace.accents?.[h.step] === true }));
+  const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: drum === 'snare' && trace.accents?.[h.step] === true }));
   const levels = relativeLevels(samples);
   return hits.map((hit, i) => ({ hit, accent: samples[i].accent, levelPct: levels[i] }));
 }
 
 /**
- * Evenness and trend of hit intensity; null when no hit has one (keyboard/TAP sessions).
- * The trend is judged per group, so other notes fading under steady accents still shows.
+ * Evenness and trend of one drum's hit intensity; null when none of its hits has one
+ * (keyboard/TAP sessions, or a drum the pattern doesn't have). The trend is judged per group,
+ * so other notes fading under steady accents still shows.
  */
-export function analyzeIntensity(trace: SessionTrace): IntensityAnalysis | null {
-  const points = intensityPoints(trace);
+export function analyzeIntensity(trace: SessionTrace, drum: Drum = 'snare'): IntensityAnalysis | null {
+  const points = intensityPoints(trace, drum);
   if (points.length === 0) return null;
   const others = groupIntensity(points.filter((p) => !p.accent));
   const accents = groupIntensity(points.filter((p) => p.accent));
@@ -306,6 +316,16 @@ export function analyzeIntensity(trace: SessionTrace): IntensityAnalysis | null 
     verdictGroup: accents && others ? group : null,
     evennessPct: evennessOf(levels),
   };
+}
+
+/** Intensity of every drum with velocity data, keyed by drum (kit order). */
+export function analyzeKitIntensity(trace: SessionTrace): Partial<Record<Drum, IntensityAnalysis>> {
+  const out: Partial<Record<Drum, IntensityAnalysis>> = {};
+  for (const drum of DRUMS) {
+    const a = analyzeIntensity(trace, drum);
+    if (a) out[drum] = a;
+  }
+  return out;
 }
 
 /**

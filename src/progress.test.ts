@@ -27,9 +27,9 @@ const pct = (perfect: number) => ({ perfect, early: 0, late: 100 - perfect, miss
 describe('personalBests', () => {
   it('keeps the best of each measure per pattern + tempo, with when it was set', () => {
     const [bests, ...rest] = personalBests([
-      entry({ date: '2026-01-01T10:00:00Z', percent: pct(70), meanAbsDeviationMs: 12, evennessPct: 91 }),
+      entry({ date: '2026-01-01T10:00:00Z', percent: pct(70), meanAbsDeviationMs: 12, evenness: { snare: 91 } }),
       entry({ date: '2026-01-02T10:00:00Z', percent: pct(85), meanAbsDeviationMs: 18 }),
-      entry({ date: '2026-01-03T10:00:00Z', percent: pct(85), meanAbsDeviationMs: 15, evennessPct: 88 }),
+      entry({ date: '2026-01-03T10:00:00Z', percent: pct(85), meanAbsDeviationMs: 15, evenness: { snare: 88, hihat: 80 } }),
     ]);
     expect(rest).toEqual([]);
     expect(bests).toMatchObject({
@@ -38,7 +38,11 @@ describe('personalBests', () => {
       // A tie keeps the first time it was reached.
       perfectPct: { value: 85, date: '2026-01-02T10:00:00Z' },
       meanDeviationMs: { value: 12, date: '2026-01-01T10:00:00Z' },
-      evennessPct: { value: 91, date: '2026-01-01T10:00:00Z' },
+      // Each drum keeps its own best.
+      evenness: {
+        snare: { value: 91, date: '2026-01-01T10:00:00Z' },
+        hihat: { value: 80, date: '2026-01-03T10:00:00Z' },
+      },
       lastPlayed: '2026-01-03T10:00:00Z',
     });
   });
@@ -50,9 +54,9 @@ describe('personalBests', () => {
       entry({ date: '2026-01-03T10:00:00Z', percent: pct(75) }),
       entry({ date: '2026-01-04T10:00:00Z', percent: pct(60), bpm: 120 }),
     ]);
-    expect(bests.map((b) => [b.key, b.perfectPct.value, b.evennessPct])).toEqual([
-      ['4× q @ 120 BPM', 60, null],
-      ['4× q @ 100 BPM', 75, null],
+    expect(bests.map((b) => [b.key, b.perfectPct.value, b.evenness])).toEqual([
+      ['4× q @ 120 BPM', 60, {}],
+      ['4× q @ 100 BPM', 75, {}],
     ]);
   });
 });

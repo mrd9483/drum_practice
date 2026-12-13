@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeDrift,
   analyzeIntensity,
+  analyzeKitIntensity,
   perMeasureMeans,
   regressionSlope,
   rollingAverage,
@@ -69,6 +70,22 @@ describe('analyzeIntensity', () => {
     const t = withVelocities(vs);
     t.accents = [true, false, true, false];
     expect(analyzeIntensity(t)).toMatchObject({ verdict: 'fading', verdictGroup: 'others' });
+  });
+
+  it('scores each drum against its own level, accents on the snare only', () => {
+    // Snare at 100, hi-hat at 60, kick at 110 fading to 80: steady hands, a fading kick.
+    const t = withVelocities(Array(12).fill(100));
+    t.accents = [true, false, false, false];
+    const at = (voice: 'hihat' | 'kick', vs: number[]): TraceHit[] =>
+      vs.map((velocity, i) => ({ measure: Math.floor(i / 4), step: i % 4, deviationMs: 0, result: 'perfect', voice, velocity }));
+    t.hits.push(...at('hihat', Array(12).fill(60)), ...at('kick', [110, 110, 110, 110, 100, 100, 90, 90, 80, 80, 80, 80]));
+    const kit = analyzeKitIntensity(t);
+    expect(Object.keys(kit)).toEqual(['hihat', 'snare', 'kick']);
+    expect(kit.hihat).toMatchObject({ evennessPct: 100, verdict: 'steady', accents: null, others: { mean: 60 } });
+    // Snare accents at 100 match the other snare notes, so the accent group is even too.
+    expect(kit.snare).toMatchObject({ evennessPct: 100, accents: { hits: 3 } });
+    expect(kit.kick).toMatchObject({ verdict: 'fading', accents: null });
+    expect(analyzeKitIntensity(trace([0, 0, 0, 0]))).toEqual({});
   });
 
   it('withholds a verdict below the minimum hit count', () => {

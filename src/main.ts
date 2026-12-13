@@ -11,6 +11,7 @@ import {
   type HistoryEntry,
 } from './history';
 import { groupKey, personalBests, sessionGroups, tempoLadder } from './progress';
+import { describePattern } from './notation/describe';
 import { dominantKind, loadOffsets, type AppliedOffset, type InputOffsets } from './calibration';
 import { formatAppliedOffset, formatClock } from './format';
 import { attachKeyboard, attachTapButton, INPUT_KINDS, type InputKind } from './input';
@@ -307,7 +308,7 @@ app.append(
   el(
     'header',
     { class: 'topbar' },
-    el('div', { class: 'brand' }, icon(LOGO_SVG), el('span', {}, 'Drum Stick Practice')),
+    el('div', { class: 'brand' }, icon(LOGO_SVG), el('span', {}, 'Drum Practice')),
     tabList,
     settingsButton,
   ),
@@ -540,7 +541,9 @@ function updateShowOptions(): void {
   showSelect.replaceChildren(
     el('option', { value: 'all' }, 'All sessions'),
     el('option', { value: 'same' }, 'Same settings as current'),
-    ...groups.map((g) => el('option', { value: g.key }, `${g.key} (${g.sessions})`)),
+    ...groups.map((g) =>
+      el('option', { value: g.key }, `${describePattern(g.pattern).join(' · ')} @ ${g.bpm} BPM (${g.sessions})`),
+    ),
   );
   showSelect.value = selected === 'all' || selected === 'same' || groups.some((g) => g.key === selected) ? selected : 'all';
 }

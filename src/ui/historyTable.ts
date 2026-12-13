@@ -3,7 +3,7 @@ import type { AppliedOffset } from '../calibration';
 import { entryOffset, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent } from '../format';
 import { progressChart } from './chart';
-import { patternCell } from './progressViews';
+import { evennessCell, patternCell } from './progressViews';
 import { el } from './dom';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -100,11 +100,7 @@ export function renderHistory(
       el('td', { class: 'num missed' }, formatPercent(e.percent.missed)),
       el('td', { class: 'num' }, String(e.extra)),
       el('td', { class: 'num' }, `${e.meanAbsDeviationMs.toFixed(1)} ms`),
-      el(
-        'td',
-        { class: 'num', title: 'Hit intensity evenness (MIDI sessions only)' },
-        e.evennessPct === undefined ? '—' : formatPercent(e.evennessPct),
-      ),
+      evennessCell(e.evenness ?? {}),
       offsetCell(offsets[i], offsets[i + 1] ?? null),
       el('td', { class: 'actions' }, remove),
     );

@@ -86,7 +86,7 @@ describe('history serialization', () => {
     const midi: Summary = { ...summary, hits: summary.hits.map((h, i) => ({ ...h, velocity: velocities[i] })) };
     const entry = makeHistoryEntry(defaultConfig(), midi, new Date('2026-01-01T10:00:00Z'), false, { kind: 'midi', offsetMs: 0 });
     // 3 non-extra hits: below the minimum for an evenness score.
-    expect(entry.evennessPct).toBeUndefined();
+    expect(entry.evenness).toBeUndefined();
     const [parsed] = parseHistory(JSON.stringify([entry]));
     expect(entryTrace(parsed)?.hits.map((h) => h.velocity)).toEqual(velocities);
     // Keyboard hits stay 4-element tuples.
@@ -106,9 +106,12 @@ describe('history serialization', () => {
       kind: 'midi',
       offsetMs: 0,
     });
-    expect(entry.evennessPct).toBe(100);
-    const bad = { ...entry, evennessPct: 140 };
-    expect(parseHistory(JSON.stringify([bad]))[0].evennessPct).toBeUndefined();
+    expect(entry.evenness).toEqual({ snare: 100 });
+    const bad = { ...entry, evenness: { snare: 140, hihat: 90, cowbell: 80 } };
+    expect(parseHistory(JSON.stringify([bad]))[0].evenness).toEqual({ hihat: 90 });
+    // Sessions saved with a single score read it as the snare's.
+    const { evenness: _split, ...old } = entry;
+    expect(parseHistory(JSON.stringify([{ ...old, evennessPct: 87.5 }]))[0].evenness).toEqual({ snare: 87.5 });
     const badVelocity = { ...entry, trace: { ...entry.trace, hits: [[0, 0, 0, 'p', 300]] } };
     expect(parseHistory(JSON.stringify([badVelocity]))[0].trace).toBeUndefined();
   });

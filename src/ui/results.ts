@@ -3,12 +3,15 @@ import {
   MAX_VELOCITY,
   VERDICT_LABEL,
   analyzeDrift,
-  analyzeIntensity,
+  analyzeKitIntensity,
   compareKick,
+  DRUM_NAME,
+  DRUMS,
   splitAtDrop,
   type DriftAnalysis,
   type Dropout,
   type GroupIntensity,
+  type Drum,
   type IntensityAnalysis,
   type KickComparison,
   type PartStats,
@@ -17,6 +20,9 @@ import {
 import type { Summary } from '../engine';
 import { entryOffset, entryTrace, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent, formatSignedMs } from '../format';
+import { describePattern, parsePattern } from '../notation/describe';
+import { toKitSteps } from '../notation/pattern';
+import { StaffView, lineStaffItems, mergedHandsItems } from '../notation/staff';
 import { chartLegend, deviationChart, intensityChart, measureStrip } from './chart';
 import { el } from './dom';
 
@@ -62,13 +68,31 @@ export function renderHistoryResults(entry: HistoryEntry): HTMLElement {
   const date = historyDate.format(new Date(entry.date));
   const applied = entryOffset(entry);
   return resultsCard(
-    `Session from ${date} — ${entry.bpm} BPM, ${entry.pattern}` +
+    `Session from ${date} — ${entry.bpm} BPM` +
       `${entry.lengthLabel ? `, ${entry.lengthLabel}` : ''}${entry.endedEarly ? ' (stopped)' : ''}`,
     applied ? formatAppliedOffset(applied) : 'not recorded',
     entry,
     entryTrace(entry),
     entry.dropMeasure === undefined ? null : { dropMeasure: entry.dropMeasure, returnMeasure: entry.returnMeasure ?? null },
+    patternBlock(entry),
   );
+}
+
+/** The session's pattern in plain words, drawn as a staff when its text can be read back. */
+function patternBlock(entry: HistoryEntry): HTMLElement {
+  const words = el('p', { class: 'hint' }, describePattern(entry.pattern).join(' · '));
+  const parsed = parsePattern(entry.pattern);
+  if (!parsed) return el('div', { class: 'session-pattern' }, words);
+  const { lines, beats } = parsed;
+  const grid = toKitSteps(lines, beats);
+  const staff = new StaffView(() => {});
+  staff.setDisabled(true);
+  staff.render(
+    grid.hihatSteps.some(Boolean) ? mergedHandsItems(grid) : lineStaffItems(lines.snare, beats, 'snare'),
+    grid.kickSteps.some(Boolean) ? lineStaffItems(lines.kick, beats, 'kick') : null,
+    beats,
+  );
+  return el('div', { class: 'session-pattern' }, staff.element, words);
 }
 
 function resultBars(counts: ResultCounts): HTMLElement {
@@ -96,13 +120,14 @@ function resultBars(counts: ResultCounts): HTMLElement {
   return bars;
 }
 
-/** `offset`: the applied input offset as text, shown under the heading. */
+/** `offset`: the applied input offset as text, shown under the heading, then the pattern. */
 function resultsCard(
   heading: string,
   offset: string,
   counts: ResultCounts,
   trace: SessionTrace | null,
   dropout: Dropout | null,
+  pattern: HTMLElement,
 ): HTMLElement {
   const bars = resultBars(counts);
   const stats = el(
@@ -120,6 +145,7 @@ function resultsCard(
     { class: 'results' },
     el('h3', {}, heading),
     el('p', { class: 'results-offset' }, `Offset: ${offset}`),
+    pattern,
     bars,
     stats,
     trace
@@ -226,23 +252,40 @@ function intensityDetails(a: IntensityAnalysis): string {
   return details.join(' · ');
 }
 
-/** Evenness and trend of MIDI hit intensity, with a per-hit chart aligned under the timing chart. */
-function intensitySection(trace: SessionTrace, a: IntensityAnalysis, dropout: Dropout | null): HTMLElement[] {
-  const headline = a.evennessPct === null ? 'Intensity' : `Evenness ${formatPercent(a.evennessPct)}`;
+/**
+ * Evenness and trend of MIDI hit intensity, per drum (each against its own average), with a
+ * per-hit chart of every drum aligned under the timing chart.
+ */
+function intensitySection(
+  trace: SessionTrace,
+  analyses: Partial<Record<Drum, IntensityAnalysis>>,
+  dropout: Dropout | null,
+): HTMLElement[] {
+  const drums = DRUMS.filter((d) => analyses[d]);
+  const kit = drums.length > 1;
+  const perDrum = drums.flatMap((drum) => {
+    const a = analyses[drum] as IntensityAnalysis;
+    const score = a.evennessPct === null ? 'Intensity' : `Evenness ${formatPercent(a.evennessPct)}`;
+    return [
+      el(
+        'p',
+        { class: `intensity-verdict ${a.verdict}` },
+        el('strong', {}, kit ? `${DRUM_NAME[drum]}: ${score.charAt(0).toLowerCase()}${score.slice(1)}` : score),
+        ` — ${a.verdictGroup && a.verdict !== 'steady' ? (a.verdictGroup === 'accents' ? 'accents ' : 'other notes ') : ''}` +
+          INTENSITY_VERDICT_LABEL[a.verdict],
+      ),
+      el('p', { class: 'drift-details' }, intensityDetails(a)),
+    ];
+  });
+  const notes = [
+    ...(kit ? ['Each drum is measured against its own average.'] : []),
+    ...(analyses.snare?.accents && analyses.snare.others ? ['Accents and other notes are each measured against their own average.'] : []),
+  ];
   return [
     el('h4', { class: 'intensity-heading' }, 'Hit intensity'),
-    el(
-      'p',
-      { class: `intensity-verdict ${a.verdict}` },
-      el('strong', {}, headline),
-      ` — ${a.verdictGroup && a.verdict !== 'steady' ? (a.verdictGroup === 'accents' ? 'accents ' : 'other notes ') : ''}` +
-        INTENSITY_VERDICT_LABEL[a.verdict],
-    ),
-    el('p', { class: 'drift-details' }, intensityDetails(a)),
-    ...(a.accents && a.others
-      ? [el('p', { class: 'drift-details' }, 'Accents and other notes are each measured against their own average.')]
-      : []),
-    intensityChart(trace, a, dropout),
+    ...perDrum,
+    ...(notes.length ? [el('p', { class: 'drift-details' }, notes.join(' '))] : []),
+    intensityChart(trace, analyses, dropout),
   ];
 }
 
@@ -277,10 +320,10 @@ function kickLine(trace: SessionTrace): HTMLElement[] {
 
 function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLElement {
   const drift = analyzeDrift(trace);
-  const intensity = analyzeIntensity(trace);
-  return el(
-    'div',
-    { class: 'timing-analysis' },
+  const intensity = analyzeKitIntensity(trace);
+  // The legend hides chart series by toggling classes on this container.
+  const container = el('div', { class: 'timing-analysis' });
+  container.append(
     ...(dropout === null ? [] : [dropoutSplit(trace, dropout)]),
     el('h4', {}, 'Timing over the session'),
     el(
@@ -291,11 +334,14 @@ function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLEleme
     el('p', { class: 'drift-details' }, driftDetails(drift)),
     deviationChart(trace, dropout),
     measureStrip(trace, drift.perMeasure),
-    chartLegend({
-      hihat: [...trace.hits, ...trace.missed].some((p) => p.voice === 'hihat'),
-      kick: [...trace.hits, ...trace.missed].some((p) => p.voice === 'kick'),
-    }),
+    chartLegend(
+      container,
+      (['hihat', 'snare', 'kick'] as const).filter((d) =>
+        [...trace.hits, ...trace.missed].some((p) => (p.voice ?? 'snare') === d),
+      ),
+    ),
     ...kickLine(trace),
-    ...(intensity === null ? [] : intensitySection(trace, intensity, dropout)),
+    ...(Object.keys(intensity).length === 0 ? [] : intensitySection(trace, intensity, dropout)),
   );
+  return container;
 }

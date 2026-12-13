@@ -1,4 +1,13 @@
-import { MAX_VELOCITY, MIN_HITS_FOR_VERDICT, evennessPct, type IntensitySample } from '../analysis';
+import {
+  DRUM_NAME,
+  DRUMS,
+  MAX_VELOCITY,
+  MIN_HITS_FOR_VERDICT,
+  drumOf,
+  evennessPct,
+  type Drum,
+  type IntensitySample,
+} from '../analysis';
 import type { HitEvent, HitResult } from '../engine';
 import { describeHit, formatClock, formatPercent, formatSignedMs, RESULT_LABEL } from '../format';
 import { el } from './dom';
@@ -57,8 +66,8 @@ export class LiveView {
     this.intensityValue,
     this.evenness,
   );
-  /** Intensities of this session's non-extra hits, for the running evenness. */
-  private samples: IntensitySample[] = [];
+  /** Intensities of this session's non-extra hits per drum, for the running evenness of each. */
+  private samples: Partial<Record<Drum, IntensitySample[]>> = {};
   private readonly countEls = new Map<keyof LiveCounts, HTMLElement>();
 
   constructor() {
@@ -95,7 +104,7 @@ export class LiveView {
     this.lastHit.className = 'last-hit';
     this.recent.replaceChildren();
     this.clearPopups();
-    this.samples = [];
+    this.samples = {};
     this.intensity.hidden = true;
     this.setCounts({ perfect: 0, early: 0, late: 0, extra: 0, missed: 0 });
   }
@@ -171,18 +180,28 @@ export class LiveView {
     if (v !== undefined) chip.style.setProperty('--v', String(v / MAX_VELOCITY));
     this.recent.prepend(chip);
     while (this.recent.childElementCount > MAX_RECENT) this.recent.lastElementChild?.remove();
-    if (v !== undefined) this.showIntensity(v, accent, e.result !== 'extra');
+    if (v !== undefined) this.showIntensity(drumOf(e), v, accent, e.result !== 'extra');
     this.popup(e.result, e.result === 'extra' ? null : formatSignedMs(e.deviationMs), v);
   }
 
-  /** `counted`: false for extras (flams, doubles), which don't count toward evenness. */
-  private showIntensity(velocity: number, accent: boolean, counted: boolean): void {
-    if (counted) this.samples.push({ velocity, accent });
+  /**
+   * Last hit's intensity, and each drum's running evenness once it has enough hits (drums are
+   * scored apart: a pedal or a hi-hat sits at a different level from the snare). `counted`:
+   * false for extras (flams, doubles), which don't count toward evenness.
+   */
+  private showIntensity(drum: Drum, velocity: number, accent: boolean, counted: boolean): void {
+    if (counted) (this.samples[drum] ??= []).push({ velocity, accent });
     this.intensity.hidden = false;
     this.intensityFill.style.width = `${(velocity / MAX_VELOCITY) * 100}%`;
     this.intensityValue.textContent = accent ? `${velocity} >` : String(velocity);
-    this.evenness.textContent =
-      this.samples.length < MIN_HITS_FOR_VERDICT ? '' : `Evenness ${formatPercent(evennessPct(this.samples))}`;
+    const played = DRUMS.filter((d) => this.samples[d]);
+    const scores = played
+      .filter((d) => (this.samples[d] as IntensitySample[]).length >= MIN_HITS_FOR_VERDICT)
+      .map((d) => {
+        const value = formatPercent(evennessPct(this.samples[d] as IntensitySample[]));
+        return played.length === 1 ? value : `${DRUM_NAME[d]} ${value}`;
+      });
+    this.evenness.textContent = scores.length === 0 ? '' : `Evenness ${scores.join(' · ')}`;
   }
 
   /** Removes popups still on screen, e.g. when the session ends so they don't cover the results. */
