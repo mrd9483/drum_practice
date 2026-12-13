@@ -60,8 +60,10 @@ function xScale(trace: SessionTrace): XScale {
   return { x: (pos) => LEFT + ((pos - first) / span) * (W - LEFT - RIGHT), first, last };
 }
 
+const voiceNote = (p: { voice?: string }): string => (p.voice === 'kick' ? ' (kick)' : p.voice === 'hihat' ? ' (hi-hat)' : '');
+
 function hitLabel(h: TraceHit): string {
-  const where = `Measure ${h.measure + 1}, step ${h.step + 1}`;
+  const where = `Measure ${h.measure + 1}, step ${h.step + 1}${voiceNote(h)}`;
   if (h.result === 'anchor') return `${where}: first hit (sets the grid)`;
   return `${where}: ${formatSignedMs(h.deviationMs)} (${RESULT_LABEL[h.result]})`;
 }
@@ -148,15 +150,21 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
     const cy = y(0);
     root.append(
       svg('path', { class: 'miss', d: `M${cx - 4} ${cy - 4}L${cx + 4} ${cy + 4}M${cx - 4} ${cy + 4}L${cx + 4} ${cy - 4}` },
-        title(`Measure ${miss.measure + 1}, step ${miss.step + 1}: missed`)),
+        title(`Measure ${miss.measure + 1}, step ${miss.step + 1}${voiceNote(miss)}: missed`)),
     );
   }
 
-  // Rolling average of scored hits.
-  if (scored.length > 1) {
-    const avg = rollingAverage(scored.map((h) => h.deviationMs));
-    const points = scored.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(clampMs(avg[i])).toFixed(1)}`);
-    root.append(svg('polyline', { class: 'rolling', points: points.join(' ') }, title(`Rolling average (${ROLLING_WINDOW} hits)`)));
+  // Rolling average of scored hits: hands and kick apart (a kick offset would otherwise saw-tooth it).
+  const hasKick = scored.some((h) => h.voice === 'kick');
+  for (const kick of hasKick ? [false, true] : [false]) {
+    const line = scored.filter((h) => (h.voice === 'kick') === kick);
+    if (line.length < 2) continue;
+    const avg = rollingAverage(line.map((h) => h.deviationMs));
+    const points = line.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(clampMs(avg[i])).toFixed(1)}`);
+    const name = hasKick ? (kick ? 'Kick rolling average' : 'Hands rolling average') : 'Rolling average';
+    root.append(
+      svg('polyline', { class: kick ? 'rolling kick' : 'rolling', points: points.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)),
+    );
   }
 
   // Hits; extras last so their hollow rings stay visible.
@@ -174,7 +182,14 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
           title(`${hitLabel(h)} — off the chart`)),
       );
     } else {
-      root.append(svg('circle', { class: `dot ${cls}`, cx, cy: y(h.deviationMs), r: 4 }, title(hitLabel(h))));
+      const cy = y(h.deviationMs);
+      root.append(
+        h.voice === 'kick'
+          ? svg('rect', { class: `dot kick ${cls}`, x: cx - 4, y: cy - 4, width: 8, height: 8 }, title(hitLabel(h)))
+          : h.voice === 'hihat'
+            ? svg('path', { class: `dot hihat ${cls}`, d: `M${cx} ${cy - 5}L${cx + 5} ${cy}L${cx} ${cy + 5}L${cx - 5} ${cy}Z` }, title(hitLabel(h)))
+            : svg('circle', { class: `dot ${cls}`, cx, cy, r: 4 }, title(hitLabel(h))),
+      );
     }
   }
   return el('div', { class: 'chart-wrap' }, root);
@@ -307,7 +322,9 @@ export function measureStrip(trace: SessionTrace, perMeasure: readonly MeasureMe
   return el('div', { class: 'chart-wrap' }, root);
 }
 
-export function chartLegend(): HTMLElement {
+/** `lines`: the optional lines the session had (hi-hat drawn as diamonds, kick as squares). */
+export function chartLegend(lines: { hihat: boolean; kick: boolean } = { hihat: false, kick: false }): HTMLElement {
+  const { kick, hihat } = lines;
   const item = (cls: string, label: string): HTMLElement =>
     el('span', { class: 'legend-item' }, el('span', { class: `swatch ${cls}` }), label);
   return el(
@@ -318,8 +335,12 @@ export function chartLegend(): HTMLElement {
     item('late', 'Too slow'),
     item('extra', 'Extra'),
     item('miss', 'Missed'),
-    item('rolling', `Rolling avg (${ROLLING_WINDOW} hits)`),
+    ...(kick
+      ? [item('rolling', `Hands avg (${ROLLING_WINDOW} hits)`), item('rolling kick', `Kick avg (${ROLLING_WINDOW} hits)`)]
+      : [item('rolling', `Rolling avg (${ROLLING_WINDOW} hits)`)]),
     item('band', 'Perfect zone'),
+    ...(hihat ? [item('hihat-diamond', 'Hi-hat (diamond)')] : []),
+    ...(kick ? [item('kick-square', 'Kick (square)')] : []),
   );
 }
 

@@ -1,4 +1,5 @@
 import { parseHistory, type HistoryEntry } from '../history';
+import { parsePlans, type LessonPlan } from '../plans';
 
 export class ApiError extends Error {
   constructor(
@@ -53,5 +54,24 @@ export class CloudApi {
 
   async deleteAll(): Promise<void> {
     await this.request('sessions', { method: 'DELETE' });
+  }
+
+  /** Every lesson plan of the user; malformed ones are dropped. */
+  async listPlans(): Promise<LessonPlan[]> {
+    return parsePlans(await (await this.request('plans')).text());
+  }
+
+  /** Creates or replaces a plan; an older copy than the account's is ignored by the server. */
+  async putPlan(plan: LessonPlan): Promise<void> {
+    await this.request(`plans/${encodeURIComponent(plan.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(plan),
+    });
+  }
+
+  /** Deleting a plan the account doesn't have is a no-op. */
+  async deletePlan(id: string): Promise<void> {
+    await this.request(`plans/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 }

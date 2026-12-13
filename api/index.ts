@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { Pool } from 'pg';
 import { parseHistory, UUID } from '../src/history';
+import { parsePlan } from '../src/plans';
 
 const databaseUrl = process.env.DATABASE_URL;
 const authBaseUrl = process.env.NEON_AUTH_BASE_URL;
@@ -25,7 +26,7 @@ attachDatabasePool(pool);
 const jwks = createRemoteJWKSet(new URL(jwksUrl));
 const issuer = new URL(authBaseUrl).origin;
 
-/** Largest accepted session upload; a long session with per-hit data is far below this. */
+/** Largest accepted session or plan upload; a long session with per-hit data is far below this. */
 const MAX_BODY_BYTES = 512 * 1024;
 const app = new Hono<{ Variables: { userId: string } }>();
 
@@ -105,6 +106,53 @@ app.delete('/sessions/:id', async (c) => {
 
 app.delete('/sessions', async (c) => {
   const result = await pool.query('delete from sessions where user_id = $1', [c.get('userId')]);
+  return c.json({ deleted: result.rowCount ?? 0 });
+});
+
+/** The caller's lesson plans. */
+app.get('/plans', async (c) => {
+  const { rows } = await pool.query<{ plan: object }>(
+    'select plan from plans where user_id = $1 order by updated_at desc',
+    [c.get('userId')],
+  );
+  return c.json(rows.map((r) => r.plan));
+});
+
+/**
+ * Creates or replaces a plan. A copy older than the stored one is ignored (200), so a
+ * device coming back online can't overwrite a newer edit; another user's id is a 409.
+ */
+app.put('/plans/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!UUID.test(id)) return c.json({ error: 'Bad plan id' }, 400);
+  if (Number(c.req.header('content-length') ?? 0) > MAX_BODY_BYTES) return c.json({ error: 'Too large' }, 413);
+  const text = await c.req.text();
+  if (text.length > MAX_BODY_BYTES) return c.json({ error: 'Too large' }, 413);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return c.json({ error: 'Invalid plan' }, 400);
+  }
+  const plan = parsePlan(data);
+  if (!plan || plan.id !== id) return c.json({ error: 'Invalid plan' }, 400);
+  const userId = c.get('userId');
+  const saved = await pool.query(
+    `insert into plans (id, user_id, updated_at, plan) values ($1, $2, $3, $4)
+     on conflict (id) do update set updated_at = excluded.updated_at, plan = excluded.plan
+     where plans.user_id = excluded.user_id and plans.updated_at <= excluded.updated_at
+     returning id`,
+    [id, userId, plan.updatedAt, JSON.stringify(plan)],
+  );
+  if (saved.rowCount) return c.json({ id }, 200);
+  const existing = await pool.query('select 1 from plans where id = $1 and user_id = $2', [id, userId]);
+  return existing.rowCount ? c.json({ id, stale: true }, 200) : c.json({ error: 'Conflict' }, 409);
+});
+
+app.delete('/plans/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!UUID.test(id)) return c.json({ error: 'Bad plan id' }, 400);
+  const result = await pool.query('delete from plans where id = $1 and user_id = $2', [id, c.get('userId')]);
   return c.json({ deleted: result.rowCount ?? 0 });
 });
 

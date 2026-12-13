@@ -1,3 +1,4 @@
+import type { Voice } from './engine';
 import type { HitHandler } from './input';
 
 export interface MidiInputInfo {
@@ -18,15 +19,25 @@ export function isNoteOn(data: ArrayLike<number> | null): boolean {
   return data !== null && data.length >= 3 && (data[0] & 0xf0) === 0x90 && data[2] > 0;
 }
 
-/** Listens to Web MIDI inputs and reports Note On hits with their event timestamps and velocities. */
+/**
+ * Listens to Web MIDI inputs and reports Note On hits with their event timestamps, velocities
+ * and voice (`voiceOf` maps the note number, e.g. the learned kick pad).
+ */
 export class MidiHitSource {
   private access: MIDIAccess | null = null;
   private selected = ALL_INPUTS;
+  private learner: ((note: number) => void) | null = null;
 
   constructor(
     private readonly onHit: HitHandler,
     private readonly onStatus: (status: MidiStatus) => void,
+    private readonly voiceOf: (note: number) => Voice,
   ) {}
+
+  /** The next Note On goes to `onNote` instead of being a hit (e.g. "hit your kick pad"); null cancels. */
+  learnNext(onNote: ((note: number) => void) | null): void {
+    this.learner = onNote;
+  }
 
   async init(): Promise<void> {
     if (typeof navigator.requestMIDIAccess !== 'function') {
@@ -64,6 +75,13 @@ export class MidiHitSource {
   private readonly handleMessage = (e: MIDIMessageEvent): void => {
     if (this.selected !== ALL_INPUTS && (e.currentTarget as MIDIInput).id !== this.selected) return;
     const data = e.data;
-    if (data !== null && isNoteOn(data)) this.onHit(e.timeStamp, 'midi', data[2]);
+    if (data === null || !isNoteOn(data)) return;
+    const learner = this.learner;
+    if (learner) {
+      this.learner = null;
+      learner(data[1]);
+      return;
+    }
+    this.onHit(e.timeStamp, 'midi', this.voiceOf(data[1]), data[2]);
   };
 }

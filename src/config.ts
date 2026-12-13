@@ -69,6 +69,19 @@ export function parseStoredPattern(raw: string | null, config: SessionConfig): N
   return fromSteps(config.steps, config.subdivision);
 }
 
+/**
+ * A stored optional line (hi-hat, kick) fitted to `beats`; [] when absent or malformed
+ * (patterns had only the snare line before).
+ */
+export function parseStoredLine(raw: string | null, beats: number): NoteEntry[] {
+  try {
+    const entries = raw ? parseEntries(JSON.parse(raw)) : null;
+    return entries && isValidEntryList(entries, MAX_BEATS) ? fitEntries(entries, beats) : [];
+  } catch {
+    return [];
+  }
+}
+
 function finiteOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }

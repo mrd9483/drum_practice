@@ -11,7 +11,9 @@ export function validateConfig(c: SessionConfig): string | null {
   if (!Array.isArray(c.steps) || c.steps.length !== expectedLen) {
     return `Pattern must have exactly ${expectedLen} steps (beats per measure × subdivision).`;
   }
-  if (!c.steps.some(Boolean)) return 'Pattern must have at least one active step.';
+  if (c.hihatSteps !== undefined && c.hihatSteps.length !== expectedLen) return 'The hi-hat line must match the pattern’s steps.';
+  if (c.kickSteps !== undefined && c.kickSteps.length !== expectedLen) return 'The kick line must match the pattern’s steps.';
+  if (![c.steps, c.hihatSteps, c.kickSteps].some((line) => line?.some(Boolean))) return 'Pattern must have at least one note.';
   if (c.accents !== undefined && c.accents.length !== expectedLen) return 'Accents must match the pattern’s steps.';
   if (!Number.isFinite(c.toleranceMs) || c.toleranceMs < 0) {
     return 'Tolerance must be a non-negative number of milliseconds.';
@@ -24,8 +26,8 @@ export function validateConfig(c: SessionConfig): string | null {
 }
 
 /**
- * Pure timing/scoring state for one practice session. All times are caller-supplied
- * milliseconds on a single clock (performance.now / MIDI timestamps).
+ * Pure timing/scoring state for one line of notes (see KitSession for hands + kick). All
+ * times are caller-supplied milliseconds on a single clock (performance.now / MIDI timestamps).
  *
  * Expected notes are addressed by a global index k: measure = floor(k / n),
  * step = active[k % n], where n is the number of active steps per measure.
@@ -55,6 +57,7 @@ export class TimingSession {
   constructor(config: SessionConfig) {
     const err = validateConfig(config);
     if (err) throw new Error(`Invalid session config: ${err}`);
+    if (!config.steps.some(Boolean)) throw new Error('Invalid session config: a line needs at least one note.');
     this.stepMs = 60000 / config.bpm / config.subdivision;
     this.measureMs = this.stepMs * config.steps.length;
     this.toleranceMs = config.toleranceMs;
@@ -72,6 +75,11 @@ export class TimingSession {
 
   get gridOrigin(): number | null {
     return this.origin;
+  }
+
+  /** Measures up to and including the latest claimed note (0 before any): how far play has reached. */
+  get measuresReached(): number {
+    return this.lastClaimed < 0 ? 0 : Math.floor(this.lastClaimed / this.active.length) + 1;
   }
 
   /**
@@ -142,11 +150,12 @@ export class TimingSession {
    * latest claimed note. The cursor stops at that scope's end and resumes once a later
    * hit extends it, so out-of-scope notes are counted only if play resumes. In
    * fixed-length mode the scope is the whole length, so skipped notes count as time passes.
+   * `scopeMeasures`: play reached this far on another line, so this line's notes there count too.
    */
-  missedSoFar(nowMs: number): number {
+  missedSoFar(nowMs: number, scopeMeasures = 0): number {
     if (this.origin === null) return 0;
     const n = this.active.length;
-    const scopeEnd = this.lengthNotes ?? (Math.floor(this.lastClaimed / n) + 1) * n;
+    const scopeEnd = this.lengthNotes ?? Math.max(this.measuresReached, scopeMeasures) * n;
     let k = this.missCursor;
     while (k < scopeEnd) {
       const t = this.noteTime(k);
@@ -167,7 +176,8 @@ export class TimingSession {
     return nowMs - Math.max(this.lastHitTime, this.origin) >= this.silenceMs;
   }
 
-  summary(): Summary {
+  /** `measures`: count this many measures (silence mode), e.g. how far play reached on any line. */
+  summary(measures?: number): Summary {
     let perfect = 0;
     let early = 0;
     let late = 0;
@@ -202,9 +212,7 @@ export class TimingSession {
         ? this.origin === null
           ? 0
           : this.lengthNotes / n
-        : this.lastClaimed < 0
-          ? 0
-          : Math.floor(this.lastClaimed / n) + 1;
+        : Math.max(this.measuresReached, measures ?? 0);
     const totalExpected = measuresPlayed * n;
     // Every claimed note lies within the counted measures, so the rest are misses.
     const missed = totalExpected - (perfect + early + late);

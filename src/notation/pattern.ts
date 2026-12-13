@@ -178,6 +178,12 @@ export function toSteps(
   entries: readonly NoteEntry[],
   beats: number,
 ): { subdivision: number; steps: boolean[]; accents: boolean[] } {
+  const { subdivision, steps, accents } = toKitSteps({ snare: entries, hihat: [], kick: [] }, beats);
+  return { subdivision, steps, accents };
+}
+
+/** Note onsets (ticks from the barline) within the measure, with their accents. */
+function onsetsOf(entries: readonly NoteEntry[], beats: number): Array<{ pos: number; accent: boolean }> {
   const end = beats * TICKS_PER_BEAT;
   const onsets: Array<{ pos: number; accent: boolean }> = [];
   let pos = 0;
@@ -185,16 +191,39 @@ export function toSteps(
     if (!e.rest && pos < end) onsets.push({ pos, accent: e.accent === true });
     pos += e.ticks;
   }
+  return onsets;
+}
+
+/** The notated lines of a drum pattern: snare (the main line, with accents), hi-hat and kick. */
+export interface KitLines {
+  snare: readonly NoteEntry[];
+  hihat: readonly NoteEntry[];
+  kick: readonly NoteEntry[];
+}
+
+/**
+ * Like toSteps for every line on one shared grid: the smallest subdivision that fits the
+ * onsets of all lines. `steps`/`accents` are the snare line's; hi-hat and kick accents are not used.
+ */
+export function toKitSteps(
+  lines: KitLines,
+  beats: number,
+): { subdivision: number; steps: boolean[]; accents: boolean[]; hihatSteps: boolean[]; kickSteps: boolean[] } {
+  const snare = onsetsOf(lines.snare, beats);
+  const hihat = onsetsOf(lines.hihat, beats);
+  const kick = onsetsOf(lines.kick, beats);
+  const all = [...snare, ...hihat, ...kick];
   const subdivision =
-    STEP_SUBDIVISIONS.find((s) => onsets.every((o) => o.pos % (TICKS_PER_BEAT / s) === 0)) ?? TICKS_PER_BEAT;
+    STEP_SUBDIVISIONS.find((s) => all.every((o) => o.pos % (TICKS_PER_BEAT / s) === 0)) ?? TICKS_PER_BEAT;
   const unit = TICKS_PER_BEAT / subdivision;
-  const steps = new Array<boolean>(beats * subdivision).fill(false);
+  const grid = (onsets: ReadonlyArray<{ pos: number }>): boolean[] => {
+    const out = new Array<boolean>(beats * subdivision).fill(false);
+    for (const o of onsets) out[o.pos / unit] = true;
+    return out;
+  };
   const accents = new Array<boolean>(beats * subdivision).fill(false);
-  for (const o of onsets) {
-    steps[o.pos / unit] = true;
-    accents[o.pos / unit] = o.accent;
-  }
-  return { subdivision, steps, accents };
+  for (const o of snare) accents[o.pos / unit] = o.accent;
+  return { subdivision, steps: grid(snare), accents, hihatSteps: grid(hihat), kickSteps: grid(kick) };
 }
 
 /** Rests filling [from, to), largest aligned plain value first. */

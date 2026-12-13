@@ -1,5 +1,6 @@
 import { createAuthClient } from '@neon/auth';
 import { parseHistory, type HistoryEntry } from '../history';
+import type { LessonPlan } from '../plans';
 import { readKey, writeKey } from '../storage';
 import { ApiError, CloudApi } from './api';
 
@@ -123,6 +124,26 @@ export class CloudSync {
     if (!this.pending.some((e) => e.id === id)) return;
     this.pending = this.pending.filter((e) => e.id !== id);
     this.savePending();
+  }
+
+  /** The account's lesson plans, or null when signed out or the request failed. */
+  async fetchPlans(): Promise<LessonPlan[] | null> {
+    if (!this.api || !this.signedIn) return null;
+    try {
+      return await this.api.listPlans();
+    } catch {
+      return null;
+    }
+  }
+
+  /** Uploads a lesson plan when signed in (no-op otherwise); throws when the upload fails. */
+  async putPlan(plan: LessonPlan): Promise<void> {
+    if (this.api && this.signedIn) await this.api.putPlan(plan);
+  }
+
+  /** Deletes a lesson plan from the account when signed in (no-op otherwise); throws when that fails. */
+  async deletePlan(id: string): Promise<void> {
+    if (this.api && this.signedIn) await this.api.deletePlan(id);
   }
 
   /** Deletes every session in the account and the upload queue. */

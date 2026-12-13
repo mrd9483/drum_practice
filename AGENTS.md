@@ -9,7 +9,7 @@ Vite + TypeScript app: MIDI / Space input, notated patterns with accents, timing
 
 - Project `drum-practice` (`twilight-sky-78285272`), region `aws-us-east-2`, branch `main`; services declared in `neon.ts`; linked via `.neon`.
 - Auth: Neon Managed Better Auth, GitHub OAuth only (email/password and shared Google are disabled). Trusted domain: `https://mrd9483.github.io`; localhost allowed.
-- API: Neon Function `api/index.ts` (Hono). Verifies the Neon Auth JWT, allows only user ids in `ALLOWED_USER_IDS` (403 otherwise), stores sessions in the `sessions` table (`api/schema.sql`, apply with `npm run db:migrate`). The browser never talks to Postgres; no Data API.
+- API: Neon Function `api/index.ts` (Hono). Verifies the Neon Auth JWT, allows only user ids in `ALLOWED_USER_IDS` (403 otherwise), stores sessions in the `sessions` table and lesson plans in `plans` (`api/schema.sql`, apply with `npm run db:migrate`). The browser never talks to Postgres; no Data API.
 - Client: `src/cloud/` saves sessions locally first, queues them, uploads when signed in.
 
 ### Deploying the API

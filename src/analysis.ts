@@ -1,4 +1,4 @@
-import type { HitResult, SessionConfig, Summary } from './engine';
+import type { ExtraVoice, HitResult, SessionConfig, Summary } from './engine';
 
 /** 'anchor' = the unscored first hit that sets the grid (deviation is 0 by definition). */
 export type TraceResult = HitResult | 'anchor';
@@ -6,6 +6,8 @@ export type TraceResult = HitResult | 'anchor';
 export interface NotePos {
   measure: number;
   step: number;
+  /** The hi-hat or kick line; absent for the snare line. */
+  voice?: ExtraVoice;
 }
 
 export interface TraceHit extends NotePos {
@@ -256,11 +258,14 @@ export interface IntensityPoint {
   levelPct: number;
 }
 
-/** Hits carrying an intensity, extras excluded, ordered by musical position, with their relative levels. */
+/**
+ * Hands hits carrying an intensity, extras excluded, ordered by musical position, with their
+ * relative levels. Snare line only: hi-hat and kick levels aren't comparable with the snare's.
+ */
 export function intensityPoints(trace: SessionTrace): IntensityPoint[] {
   const s = trace.stepsPerMeasure;
   const hits = trace.hits
-    .filter((h) => h.velocity !== undefined && h.result !== 'extra')
+    .filter((h) => h.velocity !== undefined && h.result !== 'extra' && h.voice === undefined)
     .sort((a, b) => position(a, s) - position(b, s));
   const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: trace.accents?.[h.step] === true }));
   const levels = relativeLevels(samples);
@@ -300,6 +305,51 @@ export function analyzeIntensity(trace: SessionTrace): IntensityAnalysis | null 
     verdict: change < -thresholdPct ? 'fading' : change > thresholdPct ? 'building' : 'steady',
     verdictGroup: accents && others ? group : null,
     evennessPct: evennessOf(levels),
+  };
+}
+
+/**
+ * Kick vs hands (snare and hi-hat together) timing: each part's average deviation (late
+ * positive) and how far the kick sits from the hands; per-line hands averages when both played.
+ */
+export interface KickComparison {
+  handsMeanMs: number;
+  kickMeanMs: number;
+  /** Set when the pattern had both hands lines with enough hits each. */
+  snareMeanMs: number | null;
+  hihatMeanMs: number | null;
+  /** kickMeanMs − handsMeanMs: positive when the kick lands later than the hands. */
+  differenceMs: number;
+  /** Within this many ms the two lines count as together. */
+  thresholdMs: number;
+  handsHits: number;
+  kickHits: number;
+}
+
+/** Below this, a kick-vs-hands difference is too small to call. */
+export const KICK_TOGETHER_MS = 8;
+
+/** Null unless both lines have enough scored hits to compare. */
+export function compareKick(trace: SessionTrace): KickComparison | null {
+  const scored = trace.hits.filter(isScored);
+  const devs = (keep: (h: TraceHit) => boolean): number[] => scored.filter(keep).map((h) => h.deviationMs);
+  const kick = devs((h) => h.voice === 'kick');
+  const hands = devs((h) => h.voice !== 'kick');
+  if (kick.length < MIN_HITS_FOR_VERDICT || hands.length < MIN_HITS_FOR_VERDICT) return null;
+  const snare = devs((h) => h.voice === undefined);
+  const hihat = devs((h) => h.voice === 'hihat');
+  const both = snare.length >= MIN_HITS_FOR_VERDICT && hihat.length >= MIN_HITS_FOR_VERDICT;
+  const handsMeanMs = mean(hands);
+  const kickMeanMs = mean(kick);
+  return {
+    handsMeanMs,
+    kickMeanMs,
+    snareMeanMs: both ? mean(snare) : null,
+    hihatMeanMs: both ? mean(hihat) : null,
+    differenceMs: kickMeanMs - handsMeanMs,
+    thresholdMs: KICK_TOGETHER_MS,
+    handsHits: hands.length,
+    kickHits: kick.length,
   };
 }
 
@@ -397,8 +447,9 @@ export function traceFromSummary(summary: Summary, config: SessionConfig): Sessi
       deviationMs: h.deviationMs,
       result: h.anchor ? 'anchor' : h.result,
       ...(h.velocity === undefined ? {} : { velocity: h.velocity }),
+      ...(h.voice ? { voice: h.voice } : {}),
     })),
-    missed: summary.missedNotes.map(({ measure, step }) => ({ measure, step })),
+    missed: summary.missedNotes.map(({ measure, step, voice }) => ({ measure, step, ...(voice ? { voice } : {}) })),
     ...(config.accents?.some(Boolean) ? { accents: [...config.accents] } : {}),
   };
 }

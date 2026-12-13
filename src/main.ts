@@ -1,5 +1,6 @@
 import './style.css';
-import { TimingSession, type HitEvent, type SessionConfig } from './engine';
+import { KitSession, type HitEvent, type SessionConfig, type Voice } from './engine';
+import { compareKick, traceFromSummary } from './analysis';
 import { CloudSync, mergeHistories, type SyncState } from './cloud/sync';
 import {
   addHistoryEntry,
@@ -12,22 +13,26 @@ import {
 import { groupKey, personalBests, sessionGroups, tempoLadder } from './progress';
 import { dominantKind, loadOffsets, type AppliedOffset, type InputOffsets } from './calibration';
 import { formatAppliedOffset, formatClock } from './format';
-import { attachSpacebar, attachTapButton, INPUT_KINDS, type InputKind } from './input';
+import { attachKeyboard, attachTapButton, INPUT_KINDS, type InputKind } from './input';
 import { buildClickPlan, FADE_MEASURES, Metronome, RETURN_MEASURES, returnMeasureFor } from './metronome';
 import {
   COUNT_IN_OPTIONS,
   LENGTH_OPTIONS,
   loadCountIn,
+  DEFAULT_PAD_NOTES,
   loadDropOut,
+  loadPadNotes,
   loadLength,
   loadMetronome,
   loadVoice,
   measuresForSeconds,
   saveCountIn,
   saveDropOut,
+  savePadNotes,
   saveLength,
   saveMetronome,
   saveVoice,
+  type LearnedPad,
 } from './prefs';
 import { isVoiceId, VOICES } from './sounds';
 import { ALL_INPUTS, MidiHitSource, type MidiStatus } from './midi';
@@ -39,6 +44,10 @@ import { renderHistory } from './ui/historyTable';
 import { renderBests, renderLadder } from './ui/progressViews';
 import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResultSummary } from './ui/results';
+import { PlanEditor } from './ui/planEditor';
+import { PlanRunner } from './ui/planRunner';
+import { PlanStore } from './planStore';
+import type { SetupSnapshot } from './plans';
 
 // ---------- Controls ----------
 
@@ -75,6 +84,17 @@ function closeButton(label: string): HTMLButtonElement {
 const midiMessage = el('p', { class: 'midi-message' });
 const midiSelect = el('select', { 'aria-label': 'MIDI input' });
 midiSelect.disabled = true;
+/** MIDI note numbers per learnable pad: learned, or the defaults (General MIDI and common e-kit notes). */
+const padNotes: Record<LearnedPad, number[]> = { hihat: loadPadNotes('hihat'), kick: loadPadNotes('kick') };
+const PAD_NAME: Record<LearnedPad, string> = { hihat: 'Hi-hat', kick: 'Kick pedal' };
+const padNoteText: Record<LearnedPad, HTMLSpanElement> = {
+  hihat: el('span', { class: 'pad-note' }),
+  kick: el('span', { class: 'pad-note' }),
+};
+const learnButtons: Record<LearnedPad, HTMLButtonElement> = {
+  hihat: el('button', { type: 'button' }, 'Learn'),
+  kick: el('button', { type: 'button' }, 'Learn'),
+};
 const padValue = el('strong', {}, '');
 const padLabel = el('span', {}, 'Hit a pad or tap here');
 const inputPad = el('div', { class: 'input-pad', 'aria-live': 'polite' }, padValue, padLabel);
@@ -103,6 +123,9 @@ const playButton = el('button', { type: 'button', class: 'play-button primary' }
 const setupSummary = el('p', { class: 'setup-summary' });
 const playError = el('p', { class: 'form-error' });
 const tapButton = el('button', { type: 'button', class: 'tap' }, 'TAP');
+const hihatPad = el('button', { type: 'button', class: 'tap side-pad', hidden: '' }, 'HI-HAT');
+const kickPad = el('button', { type: 'button', class: 'tap side-pad', hidden: '' }, 'KICK');
+const playKeys = el('p', { class: 'hint play-keys' });
 const live = new LiveView();
 const playResult = el('section', { class: 'play-result', hidden: '' });
 
@@ -190,6 +213,7 @@ const hero = el(
     ),
     el('label', { class: 'field' }, el('span', {}, 'MIDI input'), midiSelect),
     midiMessage,
+    ...(['hihat', 'kick'] as const).map((pad) => el('div', { class: 'row pad-learn' }, padNoteText[pad], learnButtons[pad])),
     el('div', { class: 'row' }, heroDone),
   ),
   inputPad,
@@ -225,6 +249,50 @@ settingsDialog.append(
 );
 
 const goPlayButton = el('button', { type: 'button', class: 'primary' }, 'Go play →');
+/** Holds the lesson plan card once the plan store (which needs cloud sync) exists. */
+const planSlot = el('div', { class: 'plan-slot' });
+
+/** The whole practice setup: form fields, both pattern lines and the session options. */
+function currentSetup(): SetupSnapshot {
+  return {
+    ...form.setup,
+    lengthSeconds: Number(lengthSelect.value),
+    countIn: Number(countInSelect.value),
+    metronome: metronomeToggle.checked,
+    voice: isVoiceId(soundSelect.value) ? soundSelect.value : 'click',
+    dropOut: dropOutToggle.checked,
+  };
+}
+
+/** Puts a whole setup (e.g. a lesson plan step) into Set up, saving it like manual edits. */
+function loadSetup(s: SetupSnapshot): void {
+  lengthSelect.value = String(s.lengthSeconds);
+  saveLength(s.lengthSeconds);
+  countInSelect.value = String(s.countIn);
+  saveCountIn(s.countIn);
+  metronomeToggle.checked = s.metronome;
+  saveMetronome(s.metronome);
+  soundSelect.value = s.voice;
+  saveVoice(s.voice);
+  dropOutToggle.checked = s.dropOut;
+  saveDropOut(s.dropOut);
+  form.apply(s);
+}
+
+const runner = new PlanRunner({
+  currentSetup,
+  loadSetup,
+  startSession: () => {
+    if (configError !== null || calibration.running || session || pendingArm) return false;
+    void arm();
+    return true;
+  },
+  showSummary: (summary) => {
+    playResult.replaceChildren(summary);
+    playResult.hidden = false;
+  },
+  onChange: () => updateControls(),
+});
 const editSetupButton = el('button', { type: 'button', class: 'ghost' }, 'Change');
 const closeResultsButton = closeButton('Close session');
 resultsSection.append(closeResultsButton, resultsBody);
@@ -281,18 +349,20 @@ app.append(
         ),
       ),
     ),
+    planSlot,
     el('div', { class: 'setup-footer' }, goPlayButton),
   ),
   panel(
     'play',
+    runner.element,
     el('div', { class: 'play-head' }, setupSummary, editSetupButton),
     form.preview,
     playError,
     el('div', { class: 'play-actions' }, playButton),
     playResult,
     el('section', { class: 'play-live' }, live.element),
-    tapButton,
-    el('p', { class: 'hint play-keys' }, 'Hit your kit, press Space, or tap the pad.'),
+    el('div', { class: 'pads' }, hihatPad, tapButton, kickPad),
+    playKeys,
   ),
   panel(
     'progress',
@@ -347,15 +417,17 @@ showTab(currentTab);
 
 function hideHero(): void {
   hero.hidden = true;
+  cancelPadLearn();
 }
 heroDone.addEventListener('click', hideHero);
 heroClose.addEventListener('click', hideHero);
 
 let padTimer: number | undefined;
 /** Lights the input-setup pad for a hit, with its velocity for MIDI. */
-function showInputTest(kind: InputKind, velocity?: number): void {
-  padValue.textContent = kind === 'midi' ? String(velocity ?? '') : '␣';
-  padLabel.textContent = kind === 'midi' ? 'MIDI velocity' : 'Space / TAP';
+function showInputTest(kind: InputKind, voice: Voice, velocity?: number): void {
+  padValue.textContent = kind === 'midi' ? String(velocity ?? '') : { snare: '␣', hihat: 'H', kick: 'K' }[voice];
+  const what = { snare: 'Snare', hihat: 'Hi-hat', kick: 'Kick' }[voice];
+  padLabel.textContent = kind === 'midi' ? `${what} · velocity` : `${what} · keyboard`;
   inputPad.classList.remove('hit');
   void inputPad.offsetWidth; // restart the pulse
   inputPad.classList.add('hit', 'heard');
@@ -383,12 +455,23 @@ function updateSetupSummary(): void {
   const length = LENGTH_OPTIONS.find((o) => String(o.seconds) === lengthSelect.value);
   const countIn = Number(countInSelect.value);
   const fades = metronomeToggle.checked && dropOutToggle.checked && lengthSelect.value !== '0';
+  const hasHihat = config.hihatSteps !== undefined;
+  const hasKick = config.kickSteps !== undefined;
+  hihatPad.hidden = !hasHihat;
+  kickPad.hidden = !hasKick;
+  const keys = ['Space for the snare', ...(hasHihat ? ['H for the hi-hat'] : []), ...(hasKick ? ['K for the kick'] : [])];
+  playKeys.textContent =
+    keys.length === 1
+      ? 'Hit your kit, press Space, or tap the pad.'
+      : `Hit your kit, or press ${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}, or tap the pads.`;
   const parts = [
     `${config.bpm} BPM`,
-    `${config.beatsPerMeasure}/4`,
+    `${config.beatsPerMeasure}/4${hasHihat ? ' + hi-hat' : ''}${hasKick ? ' + kick' : ''}`,
     length && length.seconds !== 0 ? length.label : 'until you stop',
     countIn === 0 ? 'no count-in' : `${countIn}-bar count-in`,
-    metronomeToggle.checked ? `${soundSelect.selectedOptions[0]?.textContent ?? ''} click${fades ? ', fades at halfway' : ''}` : 'no click',
+    metronomeToggle.checked
+      ? `${soundSelect.selectedOptions[0]?.textContent ?? ''} metronome${fades ? ', fades at halfway' : ''}`
+      : 'no metronome',
   ];
   setupSummary.replaceChildren(el('strong', {}, parts[0]), ...parts.slice(1).map((p) => ` · ${p}`));
 }
@@ -405,7 +488,18 @@ const sync = new CloudSync(showSyncState, (cloud) => {
   history = mergeHistories(cloud, history);
   saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
+  void planStore.refresh();
 });
+const planStore = new PlanStore(sync, () => planEditor.render());
+const planEditor = new PlanEditor(planStore, {
+  currentSetup,
+  loadSetup,
+  startPlan: (plan) => {
+    showTab('play');
+    runner.start(plan);
+  },
+});
+planSlot.append(planEditor.element);
 
 function showSyncState(s: SyncState): void {
   accountSection.hidden = s.status === 'off';
@@ -550,7 +644,7 @@ deleteAllButton.addEventListener('click', () => {
 
 // ---------- Session state ----------
 
-let session: TimingSession | null = null;
+let session: KitSession | null = null;
 let sessionConfig: SessionConfig | null = null;
 let counts: LiveCounts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
 /** Offsets fixed at Start: what this session subtracts from its hits, shown and saved with it. */
@@ -578,15 +672,19 @@ const COUNT_IN_LEAD_MS = 300;
 
 function updateControls(): void {
   const active = session !== null || pendingArm !== null;
-  playButton.textContent = active ? 'Stop' : 'Start';
+  // A lesson plan owns the setup from its start to its end.
+  const locked = active || runner.active;
+  playButton.textContent = active ? 'Stop' : runner.waiting ? runner.startLabel : 'Start';
   playButton.classList.toggle('primary', !active);
   playButton.classList.toggle('danger', active);
   playButton.disabled = !active && (configError !== null || calibration.running);
   playError.textContent = configError === null ? '' : `Fix the pattern in Set up first: ${configError}`;
-  countInSelect.disabled = active;
-  lengthSelect.disabled = active;
-  dropOutToggle.disabled = active || lengthSelect.value === '0' || !metronomeToggle.checked;
-  form.setDisabled(active);
+  countInSelect.disabled = locked;
+  lengthSelect.disabled = locked;
+  dropOutToggle.disabled = locked || lengthSelect.value === '0' || !metronomeToggle.checked;
+  form.setDisabled(locked);
+  planEditor.setDisabled(locked);
+  goPlayButton.disabled = runner.active;
   calibration.setBlocked(active);
   tapButton.classList.toggle('armed', session !== null);
 }
@@ -665,7 +763,7 @@ async function arm(): Promise<void> {
   const base = form.value;
   const lengthMeasures = lengthMeasuresFor(base);
   sessionConfig = lengthMeasures === undefined ? base : { ...base, lengthMeasures };
-  session = new TimingSession(sessionConfig);
+  session = new KitSession(sessionConfig);
   counts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
   sessionOffsets = offsets;
   sessionKinds = [];
@@ -712,6 +810,7 @@ function stop(): void {
   pendingArm = null;
   live.reset('Stopped. Press Start to begin.');
   updateControls();
+  runner.stepFinished(null, true);
 }
 
 function finish(endedEarly: boolean): void {
@@ -741,6 +840,7 @@ function finish(endedEarly: boolean): void {
   // Nothing was played (stopped before the first hit, or a count-in session left silent).
   if (summary.totalExpected === 0 || !kind) {
     live.reset(started ? 'No hits recorded. Press Start to try again.' : 'Stopped. Press Start to begin.');
+    runner.stepFinished(null, endedEarly);
     return;
   }
   const applied: AppliedOffset = { kind, offsetMs: sessionOffsets[kind] };
@@ -749,6 +849,7 @@ function finish(endedEarly: boolean): void {
     ...(lengthLabel === null ? {} : { lengthLabel }),
     ...(dropout === null ? {} : { dropMeasure: dropout.dropMeasure }),
     ...(dropout?.returnMeasure == null ? {} : { returnMeasure: dropout.returnMeasure }),
+    ...(runner.tag === null ? {} : { plan: runner.tag }),
   };
   const entry = makeHistoryEntry(cfg, summary, new Date(), endedEarly, applied, extras);
   lastEntry = entry;
@@ -757,13 +858,15 @@ function finish(endedEarly: boolean): void {
     showTab('progress');
     void openSession(entry);
   });
-  playResult.replaceChildren(renderResultSummary(summary, endedEarly), el('div', { class: 'row' }, fullAnalysis));
+  const kick = compareKick(traceFromSummary(summary, cfg));
+  playResult.replaceChildren(renderResultSummary(summary, endedEarly, kick), el('div', { class: 'row' }, fullAnalysis));
   playResult.hidden = false;
   // Signed in, the list holds the whole account; only the copy in this browser is capped.
   history = addHistoryEntry(history, entry, sync.signedIn ? Infinity : MAX_HISTORY);
   saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
   sync.queue(entry);
+  runner.stepFinished(entry, endedEarly);
 }
 
 function frame(): void {
@@ -798,11 +901,11 @@ function frame(): void {
   live.setCounts(counts);
 }
 
-function handleHit(rawTimeMs: number, kind: InputKind, velocity?: number): void {
+function handleHit(rawTimeMs: number, kind: InputKind, voice: Voice, velocity?: number): void {
   tapButton.classList.remove('flash');
   void tapButton.offsetWidth; // restart the flash animation
   tapButton.classList.add('flash');
-  if (!hero.hidden) showInputTest(kind, velocity);
+  if (!hero.hidden) showInputTest(kind, voice, velocity);
   if (calibration.running) {
     calibration.hit(rawTimeMs, kind);
     return;
@@ -811,12 +914,12 @@ function handleHit(rawTimeMs: number, kind: InputKind, velocity?: number): void 
   const timeMs = rawTimeMs - sessionOffsets[kind];
   if (!session || (session.started && session.isFinished(timeMs))) return;
   const wasStarted = session.started;
-  const event: HitEvent | null = session.hit(timeMs, velocity);
+  const event: HitEvent | null = session.hit(timeMs, voice, velocity);
   if (!event) return; // e.g. a stray hit during the count-in
   sessionKinds.push(kind);
   showSessionOffset(kind);
   counts[event.result]++;
-  live.showHit(event, sessionConfig?.accents?.[event.step] === true);
+  live.showHit(event, event.voice === undefined && sessionConfig?.accents?.[event.step] === true);
   live.setCounts(counts);
   if (!wasStarted && sessionConfig) {
     live.setStatus(playingStatus());
@@ -833,6 +936,7 @@ function handleHit(rawTimeMs: number, kind: InputKind, velocity?: number): void 
 
 playButton.addEventListener('click', () => {
   if (session || pendingArm) stop();
+  else if (runner.waiting) runner.startNow();
   else void arm();
 });
 metronomeToggle.addEventListener('change', () => {
@@ -865,8 +969,10 @@ soundSelect.addEventListener('change', () => {
 
 // ---------- Inputs ----------
 
-attachSpacebar(handleHit);
+attachKeyboard(handleHit);
 attachTapButton(tapButton, handleHit);
+attachTapButton(hihatPad, handleHit, 'hihat');
+attachTapButton(kickPad, handleHit, 'kick');
 attachTapButton(calibration.tapButton, handleHit);
 attachTapButton(inputPad, handleHit);
 
@@ -911,7 +1017,54 @@ function showMidiStatus(status: MidiStatus): void {
   }
 }
 
-const midi = new MidiHitSource(handleHit, showMidiStatus);
+const midi = new MidiHitSource(handleHit, showMidiStatus, (note) =>
+  padNotes.kick.includes(note) ? 'kick' : padNotes.hihat.includes(note) ? 'hihat' : 'snare',
+);
+
+/** The pad whose "Learn" waits for the next MIDI note, or null. */
+let learningPad: LearnedPad | null = null;
+
+/** Stops waiting for a pad's note (card closed, session started, or the button clicked again). */
+function cancelPadLearn(): void {
+  if (learningPad === null) return;
+  const pad = learningPad;
+  learningPad = null;
+  midi.learnNext(null);
+  showPadNotes(pad);
+}
+
+function showPadNotes(pad: LearnedPad): void {
+  const notes = padNotes[pad];
+  const defaults = DEFAULT_PAD_NOTES[pad];
+  const learned = notes.length !== defaults.length || notes.some((n, i) => n !== defaults[i]);
+  padNoteText[pad].textContent = `${PAD_NAME[pad]}: ${learned ? `MIDI note ${notes.join(', ')}` : 'standard notes'}`;
+  learnButtons[pad].textContent = `Learn ${pad === 'kick' ? 'kick' : 'hi-hat'} pad`;
+}
+for (const pad of ['hihat', 'kick'] as const) {
+  showPadNotes(pad);
+  learnButtons[pad].addEventListener('click', () => {
+    const was = learningPad;
+    cancelPadLearn();
+    if (was === pad) return;
+    learningPad = pad;
+    learnButtons[pad].textContent = 'Cancel';
+    padNoteText[pad].textContent = `Hit your ${pad === 'kick' ? 'kick pedal' : 'hi-hat'}…`;
+    midi.learnNext((note) => {
+      learningPad = null;
+      padNotes[pad] = [note];
+      savePadNotes(pad, padNotes[pad]);
+      // One note can't be both drums: a note learned for one pad leaves the other's list.
+      const other: LearnedPad = pad === 'kick' ? 'hihat' : 'kick';
+      if (padNotes[other].includes(note)) {
+        padNotes[other] = padNotes[other].filter((n) => n !== note);
+        if (padNotes[other].length === 0) padNotes[other] = [...DEFAULT_PAD_NOTES[other]].filter((n) => n !== note);
+        savePadNotes(other, padNotes[other]);
+        showPadNotes(other);
+      }
+      showPadNotes(pad);
+    });
+  });
+}
 midiSelect.addEventListener('change', () => midi.select(midiSelect.value));
 void midi.init();
 

@@ -1,3 +1,11 @@
+/**
+ * Which line of the pattern a hit or note belongs to. The snare line is the main one (and the
+ * only one before hi-hat and kick lines existed); hi-hat and kick are optional.
+ */
+export type Voice = 'hihat' | 'snare' | 'kick';
+/** The optional lines; a hit or note without a voice tag is on the snare line. */
+export type ExtraVoice = Exclude<Voice, 'snare'>;
+
 export interface SessionConfig {
   /** Quarter-note BPM, > 0. */
   bpm: number;
@@ -9,6 +17,12 @@ export interface SessionConfig {
   steps: boolean[];
   /** Accented steps, same length as `steps`; absent when the pattern has no accents. Not used for timing. */
   accents?: boolean[];
+  /**
+   * Hi-hat and kick lines on the same step grid as `steps` (the snare line); each absent when
+   * the pattern has no such line. `steps` may be all off; together the lines need one note.
+   */
+  hihatSteps?: boolean[];
+  kickSteps?: boolean[];
   /** Max |deviation| still counted as perfect, e.g. 30. */
   toleranceMs: number;
   /** Measures of silence that end the session, e.g. 8. Unused when lengthMeasures is set. */
@@ -33,6 +47,8 @@ export interface HitEvent {
   anchor?: true;
   /** How hard the hit was (MIDI velocity 1–127); absent for keyboard/TAP hits. */
   velocity?: number;
+  /** The line the hit was matched to; absent for the snare line. */
+  voice?: ExtraVoice;
 }
 
 export interface Summary {
@@ -48,6 +64,6 @@ export interface Summary {
   /** Over perfect/early/late hits, excluding the anchor hit (first-hit mode only). */
   meanAbsDeviationMs: number;
   hits: HitEvent[];
-  /** Unplayed expected notes within the counted measures, ascending. */
-  missedNotes: { measure: number; step: number }[];
+  /** Unplayed expected notes within the counted measures, ascending (`voice` off the snare line). */
+  missedNotes: { measure: number; step: number; voice?: ExtraVoice }[];
 }

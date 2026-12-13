@@ -4,11 +4,13 @@ import {
   VERDICT_LABEL,
   analyzeDrift,
   analyzeIntensity,
+  compareKick,
   splitAtDrop,
   type DriftAnalysis,
   type Dropout,
   type GroupIntensity,
   type IntensityAnalysis,
+  type KickComparison,
   type PartStats,
   type SessionTrace,
 } from '../analysis';
@@ -26,8 +28,11 @@ type ResultCounts = Pick<
 
 const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/** Compact scorecard for a session that just ended: perfect %, the result bars and a stats line. */
-export function renderResultSummary(counts: ResultCounts, endedEarly: boolean): HTMLElement {
+/**
+ * Compact scorecard for a session that just ended: perfect %, the result bars and a stats line;
+ * `kick`: the kick-vs-hands comparison when the pattern had a kick line.
+ */
+export function renderResultSummary(counts: ResultCounts, endedEarly: boolean, kick: KickComparison | null = null): HTMLElement {
   return el(
     'div',
     { class: 'result-summary' },
@@ -47,6 +52,7 @@ export function renderResultSummary(counts: ResultCounts, endedEarly: boolean): 
         `${counts.totalExpected} notes · ${Math.round(counts.meanAbsDeviationMs)} ms off on average · ` +
           `${counts.extra} extra hit${counts.extra === 1 ? '' : 's'}`,
       ),
+      ...(kick ? [el('p', { class: 'hint kick-summary' }, kickVerdict(kick))] : []),
     ),
   );
 }
@@ -240,6 +246,35 @@ function intensitySection(trace: SessionTrace, a: IntensityAnalysis, dropout: Dr
   ];
 }
 
+/** "Kick: 18 ms later than your hands" or "Kick: together with your hands". */
+export function kickVerdict(c: KickComparison): string {
+  const gap = Math.round(Math.abs(c.differenceMs));
+  return gap < c.thresholdMs
+    ? 'Kick: together with your hands'
+    : `Kick: ${gap} ms ${c.differenceMs > 0 ? 'later' : 'earlier'} than your hands`;
+}
+
+/** One line on how the kick sits against the hands; nothing without enough hits on both lines. */
+function kickLine(trace: SessionTrace): HTMLElement[] {
+  const c = compareKick(trace);
+  if (!c) return [];
+  const together = Math.round(Math.abs(c.differenceMs)) < c.thresholdMs;
+  return [
+    el('h4', { class: 'kick-heading' }, 'Kick vs hands'),
+    el('p', { class: `kick-verdict ${together ? 'together' : 'apart'}` }, el('strong', {}, kickVerdict(c))),
+    el(
+      'p',
+      { class: 'drift-details' },
+      `Average: kick ${formatSignedMs(c.kickMeanMs)} (${c.kickHits} hits) · hands ${formatSignedMs(c.handsMeanMs)} ` +
+        `(${c.handsHits} hits${
+          c.snareMeanMs === null || c.hihatMeanMs === null
+            ? ''
+            : `: snare ${formatSignedMs(c.snareMeanMs)}, hi-hat ${formatSignedMs(c.hihatMeanMs)}`
+        }) · together within ±${c.thresholdMs} ms`,
+    ),
+  ];
+}
+
 function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLElement {
   const drift = analyzeDrift(trace);
   const intensity = analyzeIntensity(trace);
@@ -256,7 +291,11 @@ function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLEleme
     el('p', { class: 'drift-details' }, driftDetails(drift)),
     deviationChart(trace, dropout),
     measureStrip(trace, drift.perMeasure),
-    chartLegend(),
+    chartLegend({
+      hihat: [...trace.hits, ...trace.missed].some((p) => p.voice === 'hihat'),
+      kick: [...trace.hits, ...trace.missed].some((p) => p.voice === 'kick'),
+    }),
+    ...kickLine(trace),
     ...(intensity === null ? [] : intensitySection(trace, intensity, dropout)),
   );
 }
