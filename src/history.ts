@@ -27,6 +27,8 @@ export interface StoredTrace {
 }
 
 export interface HistoryEntry {
+  /** Unique id (UUID) used to upload the session once; absent on entries saved before cloud sync. */
+  id?: string;
   date: string;
   bpm: number;
   beatsPerMeasure: number;
@@ -62,6 +64,7 @@ export interface HistoryEntry {
 }
 
 export const MAX_HISTORY = 500;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_TRACED_HISTORY = 50;
 
 /**
@@ -109,6 +112,7 @@ export function makeHistoryEntry(
   const trace = traceFromSummary(summary, config);
   const evenness = analyzeIntensity(trace)?.evennessPct ?? null;
   return {
+    id: crypto.randomUUID(),
     date: date.toISOString(),
     bpm: config.bpm,
     beatsPerMeasure: config.beatsPerMeasure,
@@ -260,6 +264,11 @@ export function parseHistory(raw: string | null): HistoryEntry[] {
       const absent = e.inputKind === undefined && e.offsetMs === undefined;
       if (absent || (INPUT_KINDS.includes(e.inputKind as InputKind) && Number.isFinite(e.offsetMs))) return e;
       const { inputKind: _kind, offsetMs: _offset, ...rest } = e;
+      return rest;
+    })
+    .map((e) => {
+      if (e.id === undefined || (typeof e.id === 'string' && UUID.test(e.id))) return e;
+      const { id: _id, ...rest } = e;
       return rest;
     })
     .map((e) => {

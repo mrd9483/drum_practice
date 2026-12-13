@@ -33,7 +33,15 @@ body { margin: 0; }
 .input-strip > button { margin-left: auto; }
 .session-options { margin-top: 12px; gap: 8px 16px; }
 
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 24px; }
 header h1 { margin: 0; font-size: 1.8rem; letter-spacing: 0.02em; }
+.account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--muted); font-size: 0.9rem; }
+.account[hidden], .account [hidden] { display: none; }
+.progress-card h2 { margin-bottom: 4px; }
+.ladder-head { margin-top: 20px; }
+.ladder-head input { width: 5em; }
+td .when { display: block; color: var(--muted); font-size: 0.75rem; }
+td.ladder-top { color: var(--perfect); font-weight: 600; }
 .tagline, .hint { color: var(--muted); margin: 4px 0; font-size: 0.9rem; }
 
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }

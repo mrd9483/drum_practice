@@ -1,6 +1,15 @@
 import './style.css';
 import { TimingSession, type HitEvent, type SessionConfig } from './engine';
-import { addHistoryEntry, compareKey, makeHistoryEntry, sameSettings, type HistoryEntry } from './history';
+import { CloudSync, mergeHistories, type SyncState } from './cloud/sync';
+import {
+  addHistoryEntry,
+  compareKey,
+  makeHistoryEntry,
+  MAX_HISTORY,
+  sameSettings,
+  type HistoryEntry,
+} from './history';
+import { groupKey, personalBests, sessionGroups, tempoLadder } from './progress';
 import { dominantKind, loadOffsets, type AppliedOffset, type InputOffsets } from './calibration';
 import { formatAppliedOffset, formatClock } from './format';
 import { attachSpacebar, attachTapButton, INPUT_KINDS, type InputKind } from './input';
@@ -20,11 +29,12 @@ import {
 } from './prefs';
 import { isVoiceId, VOICES } from './sounds';
 import { ALL_INPUTS, MidiHitSource, type MidiStatus } from './midi';
-import { clearHistory, loadConfig, loadHistory, saveConfig, saveHistory } from './storage';
+import { clearHistory, loadConfig, loadHistory, readKey, saveConfig, saveHistory, writeKey } from './storage';
 import { CalibrationPanel } from './ui/calibrationPanel';
 import { ConfigForm } from './ui/configForm';
 import { el } from './ui/dom';
 import { renderHistory } from './ui/historyTable';
+import { renderBests, renderLadder } from './ui/progressViews';
 import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResults } from './ui/results';
 
@@ -60,11 +70,17 @@ const dropOutToggle = el('input', { type: 'checkbox' });
 dropOutToggle.checked = loadDropOut();
 const historyBody = el('div');
 const clearHistoryButton = el('button', { type: 'button', class: 'ghost' }, 'Clear history');
-const compareSelect = el('select', { 'aria-label': 'Compare sessions' });
-compareSelect.append(
-  el('option', { value: 'all' }, 'All sessions'),
-  el('option', { value: 'same' }, 'Same settings as current'),
-);
+/** 'all', 'same' (current settings), or a pattern + tempo group key. */
+const showSelect = el('select', { 'aria-label': 'Sessions to show' });
+const bestsBody = el('div');
+const ladderBody = el('div');
+const LADDER_KEY = 'metro-practice.ladder-threshold.v1';
+const ladderThreshold = el('input', { type: 'number', min: '50', max: '100', step: '1', 'aria-label': 'Perfect % for the tempo ladder' });
+ladderThreshold.value = readKey(LADDER_KEY) ?? '90';
+const accountStatus = el('span', { class: 'account-status' });
+const signInButton = el('button', { type: 'button', class: 'primary' }, 'Sign in with GitHub');
+const signOutButton = el('button', { type: 'button', class: 'ghost' }, 'Sign out');
+const account = el('div', { class: 'account', hidden: '' }, accountStatus, signInButton, signOutButton);
 
 let config: SessionConfig = loadConfig();
 let configError: string | null = null;
@@ -73,7 +89,7 @@ const form = new ConfigForm(config, (next, error) => {
   configError = error;
   if (!error) saveConfig(next);
   updateControls();
-  if (compareSelect.value === 'same') showHistory();
+  if (showSelect.value === 'same') showHistory();
 });
 
 let offsets: InputOffsets = loadOffsets();
@@ -89,13 +105,18 @@ app.append(
   el(
     'header',
     {},
-    el('h1', {}, 'Metro Practice'),
     el(
-      'p',
-      { class: 'tagline' },
-      'Play the pattern after the count-in (with count-in off, your first hit sets the grid). ' +
-        'Stop playing to finish, or set a Length to play for a fixed time.',
+      'div',
+      {},
+      el('h1', {}, 'Metro Practice'),
+      el(
+        'p',
+        { class: 'tagline' },
+        'Play the pattern after the count-in (with count-in off, your first hit sets the grid). ' +
+          'Stop playing to finish, or set a Length to play for a fixed time.',
+      ),
     ),
+    account,
   ),
   el(
     'section',
@@ -137,9 +158,23 @@ app.append(
   resultsSection,
   el(
     'section',
+    { class: 'card progress-card' },
+    el('h2', {}, 'Personal bests'),
+    el('p', { class: 'hint' }, 'Per pattern and tempo, from completed sessions of at least 16 notes.'),
+    bestsBody,
+    el(
+      'div',
+      { class: 'row spread ladder-head' },
+      el('h2', {}, 'Tempo ladder'),
+      el('label', { class: 'field inline' }, el('span', {}, 'Perfect at least'), ladderThreshold, el('span', {}, '%')),
+    ),
+    ladderBody,
+  ),
+  el(
+    'section',
     { class: 'card' },
     el('div', { class: 'row spread' }, el('h2', {}, 'Progress history'), clearHistoryButton),
-    el('label', { class: 'field inline compare' }, el('span', {}, 'Compare'), compareSelect),
+    el('label', { class: 'field inline compare' }, el('span', {}, 'Show'), showSelect),
     historyBody,
   ),
 );
@@ -148,35 +183,118 @@ app.append(
 
 let history: HistoryEntry[] = loadHistory();
 
+const sync = new CloudSync(showSyncState, (cloud) => {
+  history = mergeHistories(cloud, history);
+  saveHistory(history.slice(0, MAX_HISTORY));
+  showHistory();
+});
+
+function showSyncState(s: SyncState): void {
+  account.hidden = s.status === 'off';
+  signInButton.hidden = s.userName !== null && s.status !== 'error';
+  signOutButton.hidden = s.userName === null;
+  const waiting = s.pending ? `${s.pending} session${s.pending === 1 ? '' : 's'} waiting to upload` : '';
+  const name = s.userName ?? '';
+  accountStatus.textContent =
+    s.status === 'signed-out'
+      ? waiting
+        ? `${waiting}. Sign in to save them to your account.`
+        : 'Sign in to keep your sessions in your account.'
+      : s.status === 'syncing'
+        ? `${name} · Syncing…`
+        : s.status === 'synced'
+          ? `${name} · All sessions saved to your account`
+          : s.status === 'offline'
+            ? `${name} · Offline${waiting ? ` — ${waiting}` : ''}`
+            : `${name ? `${name} · ` : ''}${s.message ?? ''}`;
+}
+showSyncState(sync.current);
+signInButton.addEventListener('click', () => {
+  sync.signIn().catch((err: unknown) => alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`));
+});
+signOutButton.addEventListener('click', () => void sync.signOut());
+void sync.start();
+
 /** Fixed session length in measures for the Length select at `cfg`'s tempo; undefined = until I stop. */
 function lengthMeasuresFor(cfg: SessionConfig): number | undefined {
   const seconds = Number(lengthSelect.value);
   return seconds === 0 ? undefined : measuresForSeconds(seconds, (cfg.beatsPerMeasure * 60000) / cfg.bpm);
 }
 
-/** History table and progress chart, limited to sessions comparable to the current settings if chosen. */
+/** Rebuilds the Show options (all, current settings, each pattern + tempo), keeping the selection. */
+function updateShowOptions(): void {
+  const selected = showSelect.value || 'all';
+  const groups = sessionGroups(history);
+  showSelect.replaceChildren(
+    el('option', { value: 'all' }, 'All sessions'),
+    el('option', { value: 'same' }, 'Same settings as current'),
+    ...groups.map((g) => el('option', { value: g.key }, `${g.key} (${g.sessions})`)),
+  );
+  showSelect.value = selected === 'all' || selected === 'same' || groups.some((g) => g.key === selected) ? selected : 'all';
+}
+
+/** Opens a saved session's results, fetching its per-hit data from the account when this browser lacks it. */
+async function openSession(entry: HistoryEntry): Promise<void> {
+  resultsSection.hidden = false;
+  resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (entry.trace || !entry.id || !sync.signedIn) {
+    resultsSection.replaceChildren(renderHistoryResults(entry));
+    return;
+  }
+  resultsSection.replaceChildren(el('p', { class: 'hint' }, 'Loading session…'));
+  const full = await sync.fetchSession(entry.id);
+  resultsSection.replaceChildren(renderHistoryResults(full ?? entry));
+}
+
+function showProgress(): void {
+  const threshold = Math.min(100, Math.max(50, ladderThreshold.valueAsNumber || 90));
+  bestsBody.replaceChildren(
+    renderBests(personalBests(history), (key) => {
+      showSelect.value = key;
+      showHistory();
+      historyBody.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }),
+  );
+  ladderBody.replaceChildren(renderLadder(tempoLadder(history, threshold), threshold));
+}
+
+/** History table and progress chart for the chosen sessions, plus bests and the tempo ladder. */
 function showHistory(): void {
+  updateShowOptions();
+  showProgress();
+  const show = showSelect.value;
   let shown = history;
-  if (compareSelect.value === 'same') {
+  if (show === 'same') {
     const key = compareKey({ ...config, lengthMeasures: lengthMeasuresFor(config) });
     shown = history.filter((e) => sameSettings(e, key));
+  } else if (show !== 'all') {
+    shown = history.filter((e) => groupKey(e) === show);
   }
   historyBody.replaceChildren(
     history.length > 0 && shown.length === 0
       ? el('p', { class: 'hint' }, 'No saved sessions with the current BPM, pattern and length yet.')
-      : renderHistory(shown, (entry) => {
-          resultsSection.replaceChildren(renderHistoryResults(entry));
-          resultsSection.hidden = false;
-          resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }),
+      : renderHistory(shown, (entry) => void openSession(entry)),
   );
 }
 showHistory();
+ladderThreshold.addEventListener('change', () => {
+  writeKey(LADDER_KEY, ladderThreshold.value);
+  showProgress();
+});
 clearHistoryButton.addEventListener('click', () => {
-  if (history.length === 0 || !confirm('Delete all saved sessions?')) return;
-  history = [];
-  clearHistory();
-  showHistory();
+  if (history.length === 0 && sync.current.pending === 0) return;
+  const question = sync.signedIn
+    ? 'Delete all sessions from your account and this browser? This cannot be undone.'
+    : 'Delete all sessions saved in this browser?';
+  if (!confirm(question)) return;
+  sync
+    .deleteAll()
+    .then(() => {
+      history = [];
+      clearHistory();
+      showHistory();
+    })
+    .catch((err: unknown) => alert(`Could not delete: ${err instanceof Error ? err.message : String(err)}`));
 });
 
 // ---------- Session state ----------
@@ -379,9 +497,12 @@ function finish(endedEarly: boolean): void {
     ...(dropout === null ? {} : { dropMeasure: dropout.dropMeasure }),
     ...(dropout?.returnMeasure == null ? {} : { returnMeasure: dropout.returnMeasure }),
   };
-  history = addHistoryEntry(history, makeHistoryEntry(cfg, summary, new Date(), endedEarly, applied, extras));
-  saveHistory(history);
+  const entry = makeHistoryEntry(cfg, summary, new Date(), endedEarly, applied, extras);
+  // Signed in, the list holds the whole account; only the copy in this browser is capped.
+  history = addHistoryEntry(history, entry, sync.signedIn ? Infinity : MAX_HISTORY);
+  saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
+  sync.queue(entry);
 }
 
 function frame(): void {
@@ -457,10 +578,10 @@ metronomeToggle.addEventListener('change', () => {
 lengthSelect.addEventListener('change', () => {
   saveLength(Number(lengthSelect.value));
   updateControls();
-  if (compareSelect.value === 'same') showHistory();
+  if (showSelect.value === 'same') showHistory();
 });
 dropOutToggle.addEventListener('change', () => saveDropOut(dropOutToggle.checked));
-compareSelect.addEventListener('change', showHistory);
+showSelect.addEventListener('change', showHistory);
 countInSelect.addEventListener('change', () => saveCountIn(Number(countInSelect.value)));
 soundSelect.addEventListener('change', () => {
   if (!isVoiceId(soundSelect.value)) return;

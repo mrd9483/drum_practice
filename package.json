@@ -6,15 +6,24 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run",
+    "db:migrate": "set -a && . ./.env.local && psql \"$DATABASE_URL_UNPOOLED\" -v ON_ERROR_STOP=1 -f api/schema.sql"
   },
   "devDependencies": {
+    "@neon/config": "^1.14.20",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@neon/auth": "^0.8.2",
+    "@neon/functions": "^0.11.0",
+    "hono": "^4.13.26",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
     "vexflow": "^5.11.0"
   }
 }
