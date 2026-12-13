@@ -18,8 +18,9 @@ export const CALIBRATION_WINDOW_MS = 150;
 export const MIN_CALIBRATION_HITS = 8;
 
 /**
- * Per input kind: input lag (ms) to subtract from raw hit times; never negative. Lag can
- * only make hits register late; playing early is anticipation, which is not corrected.
+ * Per input kind: ms subtracted from raw hit times, within ±CALIBRATION_WINDOW_MS. Positive
+ * when hits register late (input lag), negative when they land early (anticipation, or
+ * lining up with a delayed drum sound): sessions are then scored relative to that habit.
  */
 export type InputOffsets = Record<InputKind, number>;
 
@@ -39,21 +40,17 @@ export function median(values: readonly number[]): number {
 }
 
 export type CalibrationResult =
-  /** measuredMs: median deviation (negative = early); offsetMs: the lag to correct, max(0, measured). */
-  | { ok: true; measuredMs: number; offsetMs: number; used: number }
+  /** offsetMs: median deviation, rounded (negative = early). */
+  | { ok: true; offsetMs: number; used: number }
   | { ok: false; used: number };
 
-/**
- * Median deviation of scored (non-extra) hits within ±CALIBRATION_WINDOW_MS. Only a late
- * median becomes an offset: early hits are anticipation, not lag.
- */
+/** Median deviation of scored (non-extra) hits within ±CALIBRATION_WINDOW_MS. */
 export function computeOffset(hits: readonly Pick<HitEvent, 'result' | 'deviationMs'>[]): CalibrationResult {
   const devs = hits
     .filter((h) => h.result !== 'extra' && Math.abs(h.deviationMs) <= CALIBRATION_WINDOW_MS)
     .map((h) => h.deviationMs);
   if (devs.length < MIN_CALIBRATION_HITS) return { ok: false, used: devs.length };
-  const measuredMs = Math.round(median(devs));
-  return { ok: true, measuredMs, offsetMs: Math.max(0, measuredMs), used: devs.length };
+  return { ok: true, offsetMs: Math.round(median(devs)) || 0, used: devs.length };
 }
 
 /** The kind that produced most hits (ties favour the first listed kind); null if none. */
@@ -75,8 +72,11 @@ export function describeOffset(offsetMs: number): string {
   return `${Math.abs(offsetMs)} ms ${offsetMs < 0 ? 'early' : 'late'}`;
 }
 
-/** Parses stored offsets; anything missing, malformed or negative (an old anticipation offset) is 0. */
-export function parseOffsets(raw: string | null): InputOffsets {
+/**
+ * Parses stored offsets; anything missing, malformed or beyond ±CALIBRATION_WINDOW_MS is 0.
+ * `legacy`: the v1 store, where a negative value was an old anticipation offset and is dropped.
+ */
+export function parseOffsets(raw: string | null, legacy = false): InputOffsets {
   const out: InputOffsets = { keyboard: 0, midi: 0 };
   if (!raw) return out;
   let data: unknown;
@@ -88,12 +88,17 @@ export function parseOffsets(raw: string | null): InputOffsets {
   if (typeof data !== 'object' || data === null) return out;
   for (const kind of INPUT_KINDS) {
     const v = (data as Record<string, unknown>)[kind];
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= CALIBRATION_WINDOW_MS) out[kind] = v;
+    const min = legacy ? 0 : -CALIBRATION_WINDOW_MS;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= CALIBRATION_WINDOW_MS) out[kind] = v;
   }
   return out;
 }
 
-const OFFSETS_KEY = 'metro-practice.input-offsets.v1';
+const OFFSETS_KEY = 'metro-practice.input-offsets.v2';
+const LEGACY_OFFSETS_KEY = 'metro-practice.input-offsets.v1';
 
-export const loadOffsets = (): InputOffsets => parseOffsets(readKey(OFFSETS_KEY));
+export function loadOffsets(): InputOffsets {
+  const raw = readKey(OFFSETS_KEY);
+  return raw === null ? parseOffsets(readKey(LEGACY_OFFSETS_KEY), true) : parseOffsets(raw);
+}
 export const saveOffsets = (o: InputOffsets): void => writeKey(OFFSETS_KEY, JSON.stringify(o));

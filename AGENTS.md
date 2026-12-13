@@ -1,4 +1,4 @@
-# Metro Practice (drum timing trainer)
+# Drum Stick Practice (drum timing trainer)
 
 Vite + TypeScript app: MIDI / Space input, notated patterns with accents, timing and intensity scoring, charts, history with cloud sync.
 

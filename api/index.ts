@@ -96,6 +96,13 @@ app.put('/sessions/:id', async (c) => {
   return existing.rowCount ? c.json({ id }, 200) : c.json({ error: 'Conflict' }, 409);
 });
 
+app.delete('/sessions/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!UUID.test(id)) return c.json({ error: 'Bad session id' }, 400);
+  const result = await pool.query('delete from sessions where id = $1 and user_id = $2', [id, c.get('userId')]);
+  return c.json({ deleted: result.rowCount ?? 0 });
+});
+
 app.delete('/sessions', async (c) => {
   const result = await pool.query('delete from sessions where user_id = $1', [c.get('userId')]);
   return c.json({ deleted: result.rowCount ?? 0 });

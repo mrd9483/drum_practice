@@ -2,6 +2,7 @@ import {
   CALIBRATION_CONFIG,
   CALIBRATION_COUNT_IN_MEASURES,
   CALIBRATION_MEASURES,
+  CALIBRATION_WINDOW_MS,
   computeOffset,
   describeOffset,
   dominantKind,
@@ -45,6 +46,8 @@ export class CalibrationPanel {
   private readonly result = el('div', { class: 'calib-result' });
   private readonly offsetList = el('ul', { class: 'calib-offsets' });
   private readonly startButton = el('button', { type: 'button', class: 'primary' }, 'Start calibration');
+  /** On-screen pad inside the panel, so touch users can calibrate while the page behind is inert. */
+  readonly tapButton = el('button', { type: 'button', class: 'tap calib-tap' }, 'TAP');
   private run: Run | null = null;
   /** Set while Start waits for audio to start; cancelling clears it. */
   private pendingStart: object | null = null;
@@ -55,26 +58,26 @@ export class CalibrationPanel {
     private offsets: InputOffsets,
     private readonly deps: Deps,
   ) {
-    const closeButton = el('button', { type: 'button', class: 'ghost' }, 'Close');
     this.element = el(
-      'section',
-      { class: 'card calibration', hidden: '', 'aria-label': 'Latency calibration' },
-      el('div', { class: 'row spread' }, el('h2', {}, 'Calibration'), closeButton),
+      'div',
+      { class: 'calibration' },
       el(
         'p',
         { class: 'hint' },
         `Play along with the clicks at ${CALIBRATION_CONFIG.bpm} BPM after a ${CALIBRATION_COUNT_IN_MEASURES}-measure count-in: ` +
           `${CALIBRATION_MEASURES * CALIBRATION_CONFIG.beatsPerMeasure} quarter notes. ` +
-          'Use the input you practice with (Space/TAP or MIDI); its average offset is then removed from your hits.',
+          'Use the input and sound you practice with (Space/TAP, or your kit with its drum sound). Save the result ' +
+          'as that input’s offset, or type one in below.',
       ),
       el('div', { class: 'row' }, this.startButton, this.count),
       this.status,
+      this.tapButton,
       this.result,
-      el('h3', {}, 'Saved offsets'),
+      el('h3', {}, 'Offsets'),
+      el('p', { class: 'hint' }, 'Positive: your hits register late. Negative: you hit early. Hits are scored with this removed.'),
       this.offsetList,
     );
     this.startButton.addEventListener('click', () => void this.start());
-    closeButton.addEventListener('click', () => this.close());
     this.renderOffsets();
   }
 
@@ -82,16 +85,15 @@ export class CalibrationPanel {
     return this.run !== null || this.pendingStart !== null;
   }
 
-  open(): void {
-    this.element.hidden = false;
-    this.element.scrollIntoView({ block: 'nearest' });
-  }
-
-  close(): void {
+  /**
+   * Stops a run in progress, e.g. when the panel is put away. A finished result is kept, so
+   * its Save prompt is still there when the panel is opened again.
+   */
+  reset(): void {
+    if (!this.running) return;
     this.cancel();
     this.result.replaceChildren();
     this.status.textContent = '';
-    this.element.hidden = true;
   }
 
   /** Disables starting a run (e.g. while a practice session is active). */
@@ -190,36 +192,30 @@ export class CalibrationPanel {
       return;
     }
     this.status.textContent = `Done — ${outcome.used} hits from ${INPUT_KIND_LABEL[kind]}.`;
-    if (outcome.offsetMs === 0) {
-      const verdict =
-        outcome.measuredMs === 0
-          ? 'You were right on the beat — no input lag to correct.'
-          : `You were on average ${describeOffset(outcome.measuredMs)}. That's anticipation, not lag — nothing to correct.`;
-      const children: HTMLElement[] = [el('p', { class: 'calib-verdict' }, verdict)];
-      if (this.offsets[kind] !== 0) {
-        const clear = el('button', { type: 'button', class: 'primary' }, 'Clear saved offset');
-        clear.addEventListener('click', () => {
-          this.updateOffsets({ ...this.offsets, [kind]: 0 });
-          this.result.replaceChildren(el('p', {}, `Cleared ${INPUT_KIND_LABEL[kind]} offset.`));
-        });
-        children.push(el('div', { class: 'row' }, clear));
-      }
-      this.result.replaceChildren(...children);
+    const measured = outcome.offsetMs;
+    const verdict = el(
+      'p',
+      { class: 'calib-verdict' },
+      measured === 0 ? 'Your hits landed right on the beat.' : `Your hits landed on average ${describeOffset(measured)}.`,
+    );
+    if (measured === this.offsets[kind]) {
+      this.result.replaceChildren(verdict, el('p', { class: 'hint' }, 'That matches your saved offset.'));
       return;
     }
-    const save = el('button', { type: 'button', class: 'primary' }, 'Save');
+    const save = el('button', { type: 'button', class: 'primary' }, measured === 0 ? 'Clear saved offset' : 'Save as offset');
     const discard = el('button', { type: 'button' }, 'Discard');
     save.addEventListener('click', () => {
-      const next = { ...this.offsets, [kind]: outcome.offsetMs };
-      this.updateOffsets(next);
-      this.result.replaceChildren(el('p', {}, `Saved ${INPUT_KIND_LABEL[kind]} offset.`));
+      this.updateOffsets({ ...this.offsets, [kind]: measured });
+      this.result.replaceChildren(el('p', {}, `Saved: ${INPUT_KIND_LABEL[kind]} sessions are now scored with this offset.`));
     });
     discard.addEventListener('click', () => this.result.replaceChildren());
     this.result.replaceChildren(
+      verdict,
       el(
         'p',
-        { class: 'calib-verdict' },
-        `Your hits registered on average ${describeOffset(outcome.offsetMs)} — likely input lag. Save it to correct for it?`,
+        { class: 'hint' },
+        'Saving it scores your sessions from now on relative to this — whether it’s input lag, your drum sound’s ' +
+          'delay, or a habit. Each session remembers the offset it was scored with.',
       ),
       el('div', { class: 'row' }, save, discard),
     );
@@ -232,30 +228,39 @@ export class CalibrationPanel {
     this.renderOffsets();
   }
 
+  /** One editable offset per input kind; a change applies to sessions started from then on. */
   private renderOffsets(): void {
     this.offsetList.replaceChildren(
       ...INPUT_KINDS.map((kind) => {
         const value = this.offsets[kind];
+        const input = el('input', {
+          type: 'number',
+          step: '1',
+          min: String(-CALIBRATION_WINDOW_MS),
+          max: String(CALIBRATION_WINDOW_MS),
+          'aria-label': `${INPUT_KIND_LABEL[kind]} offset in ms`,
+        });
+        input.value = String(value);
+        input.addEventListener('change', () => {
+          const next = Math.round(input.valueAsNumber);
+          if (!Number.isFinite(next) || Math.abs(next) > CALIBRATION_WINDOW_MS) {
+            input.value = String(this.offsets[kind]);
+            return;
+          }
+          this.updateOffsets({ ...this.offsets, [kind]: next });
+        });
         const reset = el('button', { type: 'button', class: 'ghost' }, 'Reset');
         reset.disabled = value === 0;
         reset.addEventListener('click', () => this.updateOffsets({ ...this.offsets, [kind]: 0 }));
-        const item = el(
+        return el(
           'li',
           {},
-          el('span', {}, `${INPUT_KIND_LABEL[kind]}: `),
-          el('strong', {}, value === 0 ? 'none' : `${value} ms lag`),
+          el('span', { class: 'calib-kind' }, INPUT_KIND_LABEL[kind]),
+          input,
+          el('span', {}, 'ms'),
+          el('span', { class: 'calib-meaning' }, value === 0 ? 'none' : `you hit ${describeOffset(value)}`),
           reset,
         );
-        if (value !== 0) {
-          item.append(
-            el(
-              'span',
-              { class: 'hint' },
-              'If you also tend to play behind the click, part of this is habit rather than lag.',
-            ),
-          );
-        }
-        return item;
       }),
     );
   }

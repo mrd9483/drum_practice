@@ -81,7 +81,7 @@ export class LiveView {
       this.recent,
       this.popups,
     );
-    this.reset('Press Arm to begin.');
+    this.reset('Press Start to begin.');
   }
 
   reset(status: string): void {

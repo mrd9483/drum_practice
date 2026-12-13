@@ -46,6 +46,11 @@ export class CloudApi {
     });
   }
 
+  /** Deleting a session the account doesn't have is a no-op. */
+  async deleteSession(id: string): Promise<void> {
+    await this.request(`sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
   async deleteAll(): Promise<void> {
     await this.request('sessions', { method: 'DELETE' });
   }

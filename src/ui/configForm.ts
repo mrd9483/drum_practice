@@ -42,9 +42,15 @@ function glyphButton(glyph: string, label: string): HTMLButtonElement {
   );
 }
 
-/** Session settings + notated one-measure pattern editor. Emits every change with its validation error. */
+/**
+ * Session settings + notated one-measure pattern editor. Emits every change with its validation error.
+ * Its parts are placed separately: number fields, pattern editor, validation message, and a
+ * read-only copy of the staff (with the playhead) for the play screen.
+ */
 export class ConfigForm {
-  readonly element: HTMLElement;
+  readonly fields: HTMLElement;
+  readonly editor: HTMLElement;
+  readonly error = el('p', { class: 'form-error', role: 'alert' });
   private config: SessionConfig;
   /** Entered notes (source of truth); shown fitted to `patternBeats` and padded with rests. */
   private entries: NoteEntry[];
@@ -61,6 +67,7 @@ export class ConfigForm {
   private readonly tolerance;
   private readonly silence;
   private readonly staff = new StaffView((i) => this.toggleItem(i));
+  private readonly previewStaff = new StaffView(() => {});
   private readonly durationButtons = new Map<DurationId, HTMLButtonElement>();
   private readonly dottedButton = glyphButton('\uECA5\uECB7', 'Dotted');
   private readonly restButton = glyphButton('\uE4E5', 'Rest');
@@ -68,7 +75,6 @@ export class ConfigForm {
   private readonly undoButton = el('button', { type: 'button' }, 'Undo');
   private readonly clearButton = el('button', { type: 'button' }, 'Clear');
   private readonly presets = el('select', { 'aria-label': 'Preset pattern' });
-  private readonly error = el('p', { class: 'form-error', role: 'alert' });
 
   constructor(
     initial: SessionConfig,
@@ -89,7 +95,7 @@ export class ConfigForm {
       step: '1',
     });
 
-    const fields = el(
+    this.fields = el(
       'div',
       { class: 'fields' },
       this.bpm.wrap,
@@ -97,8 +103,9 @@ export class ConfigForm {
       this.tolerance.wrap,
       this.silence.wrap,
     );
-    fields.addEventListener('input', () => this.readFields());
-    fields.addEventListener('change', () => this.readFields());
+    this.fields.addEventListener('input', () => this.readFields());
+    this.fields.addEventListener('change', () => this.readFields());
+    this.previewStaff.setDisabled(true);
 
     const durations = el('div', { class: 'palette-group', role: 'group', 'aria-label': 'Add note' });
     for (const p of PALETTE) {
@@ -132,10 +139,9 @@ export class ConfigForm {
       this.presets.value = '';
     });
 
-    this.element = el(
+    this.editor = el(
       'div',
-      { class: 'config-form' },
-      fields,
+      { class: 'pattern-editor' },
       el(
         'div',
         { class: 'palette' },
@@ -143,15 +149,19 @@ export class ConfigForm {
         el('div', { class: 'palette-group' }, this.dottedButton, this.accentButton, this.restButton),
         el('div', { class: 'palette-group' }, this.undoButton, this.clearButton, this.presets),
       ),
+      this.staff.element,
       el(
         'p',
         { class: 'hint' },
         'Add notes left to right. Click a note in the staff to cycle it: note → accented → rest → note.',
       ),
-      this.staff.element,
-      this.error,
     );
     this.refresh();
+  }
+
+  /** Read-only staff of the current pattern, highlighting the playhead during a session. */
+  get preview(): HTMLElement {
+    return this.previewStaff.element;
   }
 
   get value(): SessionConfig {
@@ -178,7 +188,9 @@ export class ConfigForm {
 
   /** Highlights the note sounding at `step` (in the emitted config's steps), or none. */
   setPlayhead(step: number | null): void {
-    this.staff.highlight(step === null ? null : (this.stepToItem[step] ?? null));
+    const item = step === null ? null : (this.stepToItem[step] ?? null);
+    this.staff.highlight(item);
+    this.previewStaff.highlight(item);
   }
 
   /** Emits the initial state so the caller can show errors / enable controls. */
@@ -226,6 +238,7 @@ export class ConfigForm {
     const shown = this.shownEntries();
     const items = [...shown, ...paddingFor(shown, beats)];
     this.staff.render(items, shown.length, beats);
+    this.previewStaff.render(items, shown.length, beats);
     const { subdivision, steps, accents } = toSteps(shown, beats);
     this.config.subdivision = subdivision;
     this.config.steps = steps;

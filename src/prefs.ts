@@ -19,6 +19,7 @@ const COUNT_IN_KEY = 'metro-practice.count-in.v1';
 const VOICE_KEY = 'metro-practice.voice.v1';
 const LENGTH_KEY = 'metro-practice.length.v1';
 const DROP_OUT_KEY = 'metro-practice.drop-out.v1';
+const METRONOME_KEY = 'metro-practice.metronome.v1';
 
 export function parseCountIn(raw: string | null): number {
   const n = Number(raw);
@@ -45,3 +46,6 @@ export const loadLength = (): number => parseLength(readKey(LENGTH_KEY));
 export const saveLength = (seconds: number): void => writeKey(LENGTH_KEY, String(seconds));
 export const loadDropOut = (): boolean => readKey(DROP_OUT_KEY) === '1';
 export const saveDropOut = (on: boolean): void => writeKey(DROP_OUT_KEY, on ? '1' : '0');
+/** On unless the player turned it off. */
+export const loadMetronome = (): boolean => readKey(METRONOME_KEY) !== '0';
+export const saveMetronome = (on: boolean): void => writeKey(METRONOME_KEY, on ? '1' : '0');

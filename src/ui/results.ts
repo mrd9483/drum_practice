@@ -5,7 +5,6 @@ import {
   analyzeDrift,
   analyzeIntensity,
   splitAtDrop,
-  traceFromSummary,
   type DriftAnalysis,
   type Dropout,
   type GroupIntensity,
@@ -13,8 +12,7 @@ import {
   type PartStats,
   type SessionTrace,
 } from '../analysis';
-import type { AppliedOffset } from '../calibration';
-import type { SessionConfig, Summary } from '../engine';
+import type { Summary } from '../engine';
 import { entryOffset, entryTrace, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent, formatSignedMs } from '../format';
 import { chartLegend, deviationChart, intensityChart, measureStrip } from './chart';
@@ -28,20 +26,28 @@ type ResultCounts = Pick<
 
 const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/** Final summary card for a session that just ended; `dropout`: where the metronome dropped out and returned, if it did. */
-export function renderResults(
-  summary: Summary,
-  endedEarly: boolean,
-  config: SessionConfig,
-  applied: AppliedOffset,
-  dropout: Dropout | null,
-): HTMLElement {
-  return resultsCard(
-    endedEarly ? 'Session stopped — results so far' : 'Session complete',
-    formatAppliedOffset(applied),
-    summary,
-    traceFromSummary(summary, config),
-    dropout,
+/** Compact scorecard for a session that just ended: perfect %, the result bars and a stats line. */
+export function renderResultSummary(counts: ResultCounts, endedEarly: boolean): HTMLElement {
+  return el(
+    'div',
+    { class: 'result-summary' },
+    el(
+      'div',
+      { class: 'score' },
+      el('strong', {}, formatPercent(counts.percent.perfect)),
+      el('span', {}, endedEarly ? 'perfect · stopped early' : 'perfect'),
+    ),
+    el(
+      'div',
+      { class: 'score-detail' },
+      resultBars(counts),
+      el(
+        'p',
+        { class: 'hint' },
+        `${counts.totalExpected} notes · ${Math.round(counts.meanAbsDeviationMs)} ms off on average · ` +
+          `${counts.extra} extra hit${counts.extra === 1 ? '' : 's'}`,
+      ),
+    ),
   );
 }
 
@@ -59,14 +65,7 @@ export function renderHistoryResults(entry: HistoryEntry): HTMLElement {
   );
 }
 
-/** `offset`: the applied input offset as text, shown under the heading. */
-function resultsCard(
-  heading: string,
-  offset: string,
-  counts: ResultCounts,
-  trace: SessionTrace | null,
-  dropout: Dropout | null,
-): HTMLElement {
+function resultBars(counts: ResultCounts): HTMLElement {
   const rows: Array<[string, string, number, number]> = [
     ['perfect', 'Perfect', counts.perfect, counts.percent.perfect],
     ['early', 'Too fast', counts.early, counts.percent.early],
@@ -88,6 +87,18 @@ function resultsCard(
       ),
     );
   }
+  return bars;
+}
+
+/** `offset`: the applied input offset as text, shown under the heading. */
+function resultsCard(
+  heading: string,
+  offset: string,
+  counts: ResultCounts,
+  trace: SessionTrace | null,
+  dropout: Dropout | null,
+): HTMLElement {
+  const bars = resultBars(counts);
   const stats = el(
     'dl',
     { class: 'stats' },

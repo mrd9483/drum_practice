@@ -47,6 +47,8 @@ export class CloudSync {
   private state: SyncState;
   private pending: HistoryEntry[];
   private running: Promise<void> | null = null;
+  /** Sessions deleted on this page, kept out of a session list fetched before the delete landed. */
+  private readonly deleted = new Set<string>();
 
   constructor(
     private readonly onState: (state: SyncState) => void,
@@ -106,6 +108,23 @@ export class CloudSync {
     }
   }
 
+  /**
+   * Removes a session from the upload queue and, when signed in, from the account. Throws
+   * (leaving the queue untouched) when the account copy can't be deleted.
+   */
+  async deleteSession(id: string): Promise<void> {
+    this.deleted.add(id);
+    try {
+      if (this.api && this.signedIn) await this.api.deleteSession(id);
+    } catch (err) {
+      this.deleted.delete(id);
+      throw err;
+    }
+    if (!this.pending.some((e) => e.id === id)) return;
+    this.pending = this.pending.filter((e) => e.id !== id);
+    this.savePending();
+  }
+
   /** Deletes every session in the account and the upload queue. */
   async deleteAll(): Promise<void> {
     if (this.api && this.signedIn) await this.api.deleteAll();
@@ -132,6 +151,7 @@ export class CloudSync {
     try {
       // Oldest first, so an interrupted upload keeps the remaining queue in order.
       for (const entry of [...this.pending].reverse()) {
+        if (this.deleted.has(entry.id as string)) continue; // deleted while this pass ran
         try {
           await api.putSession(entry as HistoryEntry & { id: string });
         } catch (err) {
@@ -142,7 +162,7 @@ export class CloudSync {
         this.pending = this.pending.filter((e) => e.id !== entry.id);
         this.savePending();
       }
-      this.onCloudHistory(await api.listSessions());
+      this.onCloudHistory((await api.listSessions()).filter((e) => !e.id || !this.deleted.has(e.id)));
       this.emit({ status: 'synced' });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {

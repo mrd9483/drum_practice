@@ -167,7 +167,7 @@ export function clicksInRange(plan: ClickPlan, beatsPerMeasure: number, fromBeat
 
 const LOOKAHEAD_MS = 120;
 const TICK_MS = 25;
-/** How long Arm / calibration Start wait for audio before carrying on without clicks. */
+/** How long session Start / calibration Start wait for audio before carrying on without clicks. */
 const AUDIO_START_TIMEOUT_MS = 3000;
 /** How long a running clock may take to report a valid output timestamp. */
 const OUTPUT_TIMESTAMP_WAIT_MS = 500;

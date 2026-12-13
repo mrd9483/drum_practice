@@ -21,12 +21,12 @@ describe('computeOffset', () => {
     const hits = [10, 12, 14, 11, 13, 9, 15, 12].map((d) => hit(d));
     hits.push(hit(140, 'late'), hit(400, 'late'), hit(-200, 'early'), hit(-90, 'extra'));
     // Used: the 8 values plus 140 → sorted median of 9 is 12.
-    expect(computeOffset(hits)).toEqual({ ok: true, measuredMs: 12, offsetMs: 12, used: 9 });
+    expect(computeOffset(hits)).toEqual({ ok: true, offsetMs: 12, used: 9 });
   });
 
-  it('never turns early (anticipatory) playing into an offset', () => {
-    const hits = [-10, -12, -14, -11, -13, -9, -15, -12].map((d) => hit(d));
-    expect(computeOffset(hits)).toEqual({ ok: true, measuredMs: -12, offsetMs: 0, used: 8 });
+  it('turns early playing into a negative offset', () => {
+    const hits = [-50, -52, -54, -51, -53, -49, -55, -52].map((d) => hit(d));
+    expect(computeOffset(hits)).toEqual({ ok: true, offsetMs: -52, used: 8 });
   });
 
   it('requires at least 8 usable hits', () => {
@@ -52,13 +52,16 @@ describe('describeOffset', () => {
 });
 
 describe('stored preferences', () => {
-  it('parses offsets, zeroing missing or malformed kinds', () => {
+  it('parses signed offsets, zeroing missing, malformed or out-of-range kinds', () => {
     expect(parseOffsets(null)).toEqual({ keyboard: 0, midi: 0 });
     expect(parseOffsets('not json')).toEqual({ keyboard: 0, midi: 0 });
     expect(parseOffsets('{"keyboard":12,"midi":"x"}')).toEqual({ keyboard: 12, midi: 0 });
-    // Negative offsets from older versions were anticipation, not lag: dropped.
-    expect(parseOffsets('{"keyboard":-27,"midi":4}')).toEqual({ keyboard: 0, midi: 4 });
-    expect(parseOffsets('{"keyboard":9999,"midi":5}')).toEqual({ keyboard: 0, midi: 5 });
+    expect(parseOffsets('{"keyboard":-27,"midi":4}')).toEqual({ keyboard: -27, midi: 4 });
+    expect(parseOffsets('{"keyboard":9999,"midi":-151}')).toEqual({ keyboard: 0, midi: 0 });
+  });
+
+  it('drops negative values from the legacy store, where they were old anticipation offsets', () => {
+    expect(parseOffsets('{"keyboard":-27,"midi":4}', true)).toEqual({ keyboard: 0, midi: 4 });
   });
 
   it('falls back to defaults for unknown count-in and voice values', () => {
